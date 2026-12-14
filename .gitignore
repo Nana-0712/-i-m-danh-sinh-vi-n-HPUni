@@ -1,0 +1,19 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Python backend (face_recognition / FastAPI)
+backend/venv/
+backend/.venv/
+backend/__pycache__/
+backend/app/__pycache__/
+*.pyc
+
+# Du lieu khuon mat thuc (anh + embedding cua sinh vien) - khong commit len git
+backend/app/uploads/
+backend/app/data/

@@ -1,0 +1,6 @@
+{
+  "name": "eHPUni Attendance Portal",
+  "description": "Cổng thông tin sinh viên eHPUni tích hợp điểm danh nhận diện khuôn mặt thời gian thực, định vị GPS Trường Đại học Hải Phòng và kiểm tra thực thể (liveness check).",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,425 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmailAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'dinhnga0712.ub@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwnerEmailAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasValidAuditFields(data) {
+      return data.updatedByUid is string &&
+        data.updatedByUid.size() >= 1 &&
+        data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.syncedAt == request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data) || (data[field] is int || data[field] is float);
+    }
+
+    function isOptionalStringList(data, field, maxItems, maxItemLen) {
+      return !(field in data) || (
+        data[field] is list &&
+        data[field].size() <= maxItems &&
+        (data[field].size() == 0 || (data[field][0] is string && data[field][0].size() <= maxItemLen))
+      );
+    }
+
+    // 3. Entity Validation Blueprints (Verbatim synchronized with firebase-blueprint.json)
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'displayName', 'updatedByUid', 'syncedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['OWNER_ADMIN', 'DELEGATED_ADMIN'] &&
+        isOptionalString(data, 'displayName', 120) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidSystemMeta(data) {
+      return data.keys().hasAll(['id', 'initialized', 'ownerEmail', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'initialized', 'ownerEmail', 'version', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.initialized is bool &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200 &&
+        isOptionalNumber(data, 'version') &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'code', 'name', 'description', 'majors', 'isLocked', 'createdAt', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        isOptionalString(data, 'description', 500) &&
+        isOptionalStringList(data, 'majors', 40, 160) &&
+        isOptionalBool(data, 'isLocked') &&
+        isOptionalString(data, 'createdAt', 32) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidAdminClass(data) {
+      return data.keys().hasAll(['id', 'name', 'department', 'cohort', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'department', 'cohort', 'advisorTeacherId', 'isLocked', 'createdAt', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 160 &&
+        data.cohort is string && data.cohort.size() >= 1 && data.cohort.size() <= 32 &&
+        isOptionalString(data, 'advisorTeacherId', 128) &&
+        isOptionalBool(data, 'isLocked') &&
+        isOptionalString(data, 'createdAt', 32) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['id', 'name', 'credits', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'credits', 'department', 'scopeType', 'scopeDepartment', 'scopeDepartments', 'cohort', 'isLocked', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (data.credits is int || data.credits is float) && data.credits >= 0 && data.credits <= 20 &&
+        isOptionalString(data, 'department', 160) &&
+        (!('scopeType' in data) || data.scopeType in ['DEPARTMENT', 'SCHOOL_WIDE', 'SELECTED_DEPARTMENTS']) &&
+        isOptionalString(data, 'scopeDepartment', 160) &&
+        isOptionalStringList(data, 'scopeDepartments', 50, 160) &&
+        isOptionalString(data, 'cohort', 32) &&
+        isOptionalBool(data, 'isLocked') &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidClassSection(data) {
+      return data.keys().hasAll(['id', 'courseId', 'name', 'credits', 'room', 'scheduleString', 'teacherId', 'totalSessions', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'courseId', 'name', 'credits', 'room', 'scheduleString', 'teacherId', 'teacherIds', 'learningFormat', 'status', 'totalSessions', 'lessonSessions', 'startDate', 'endDate', 'semester', 'maxCapacity', 'department', 'cohort', 'targetClassId', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 220 &&
+        (data.credits is int || data.credits is float) && data.credits >= 0 && data.credits <= 20 &&
+        data.room is string && data.room.size() <= 160 &&
+        data.scheduleString is string && data.scheduleString.size() <= 400 &&
+        data.teacherId is string && data.teacherId.size() <= 128 &&
+        isOptionalStringList(data, 'teacherIds', 20, 128) &&
+        (!('learningFormat' in data) || data.learningFormat in ['OFFLINE', 'ONLINE']) &&
+        (!('status' in data) || data.status in ['OPEN', 'CLOSED']) &&
+        (data.totalSessions is int || data.totalSessions is float) && data.totalSessions >= 1 && data.totalSessions <= 100 &&
+        (!('lessonSessions' in data) || (
+          data.lessonSessions is list &&
+          data.lessonSessions.size() <= 60 &&
+          (data.lessonSessions.size() == 0 || data.lessonSessions[0] is map)
+        )) &&
+        isOptionalString(data, 'startDate', 32) &&
+        isOptionalString(data, 'endDate', 32) &&
+        isOptionalString(data, 'semester', 120) &&
+        isOptionalNumber(data, 'maxCapacity') &&
+        isOptionalString(data, 'department', 160) &&
+        isOptionalString(data, 'cohort', 32) &&
+        isOptionalString(data, 'targetClassId', 128) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidPlayRoom(data) {
+      return data.keys().hasAll(['id', 'name', 'zone', 'building', 'type', 'status', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'zone', 'building', 'type', 'status', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.zone in ['Khu A', 'Khu B', 'Khu C', 'Khu D'] &&
+        data.building is string && data.building.size() >= 1 && data.building.size() <= 32 &&
+        data.type in ['PRACTICE', 'THEORY'] &&
+        data.status in ['ACTIVE', 'MAINTENANCE'] &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'classId', 'dob', 'phone', 'address', 'department', 'facialTemplateRegistered', 'trainingScore', 'trainingGrade', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'email', 'classId', 'cohort', 'dob', 'phone', 'address', 'province', 'district', 'ward', 'streetDetail', 'department', 'major', 'avatarUrl', 'facialTemplateRegistered', 'facialRegisteredAt', 'facialCapturedImage', 'facialSampleImages', 'facialCollectionHistory', 'trainingScore', 'trainingGrade', 'password', 'needsPasswordReset', 'needsProfileSetup', 'enrolledClassIds', 'academicStatus', 'academicStatusReason', 'lockedManually', 'isLocked', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.classId is string && data.classId.size() <= 128 &&
+        isOptionalString(data, 'cohort', 32) &&
+        data.dob is string && data.dob.size() <= 32 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.address is string && data.address.size() <= 300 &&
+        isOptionalString(data, 'province', 100) &&
+        isOptionalString(data, 'district', 100) &&
+        isOptionalString(data, 'ward', 100) &&
+        isOptionalString(data, 'streetDetail', 200) &&
+        data.department is string && data.department.size() <= 160 &&
+        isOptionalString(data, 'major', 160) &&
+        isOptionalString(data, 'avatarUrl', 2000) &&
+        data.facialTemplateRegistered is bool &&
+        isOptionalString(data, 'facialRegisteredAt', 64) &&
+        isOptionalString(data, 'facialCapturedImage', 2000) &&
+        (!('facialSampleImages' in data) || data.facialSampleImages is map) &&
+        (!('facialCollectionHistory' in data) || (
+          data.facialCollectionHistory is list &&
+          data.facialCollectionHistory.size() <= 30 &&
+          (data.facialCollectionHistory.size() == 0 || data.facialCollectionHistory[0] is map)
+        )) &&
+        (data.trainingScore is int || data.trainingScore is float) &&
+        data.trainingGrade is string && data.trainingGrade.size() <= 40 &&
+        isOptionalString(data, 'password', 128) &&
+        isOptionalBool(data, 'needsPasswordReset') &&
+        isOptionalBool(data, 'needsProfileSetup') &&
+        isOptionalStringList(data, 'enrolledClassIds', 100, 128) &&
+        isOptionalString(data, 'academicStatus', 40) &&
+        isOptionalString(data, 'academicStatusReason', 500) &&
+        isOptionalBool(data, 'lockedManually') &&
+        isOptionalBool(data, 'isLocked') &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidTeacher(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'department', 'phone', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'email', 'department', 'division', 'degree', 'phone', 'password', 'workStatus', 'lockedManually', 'isLocked', 'avatarUrl', 'address', 'province', 'district', 'ward', 'streetDetail', 'needsPasswordReset', 'needsProfileSetup', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.department is string && data.department.size() <= 160 &&
+        isOptionalString(data, 'division', 160) &&
+        isOptionalString(data, 'degree', 80) &&
+        data.phone is string && data.phone.size() <= 32 &&
+        isOptionalString(data, 'password', 128) &&
+        isOptionalString(data, 'workStatus', 60) &&
+        isOptionalBool(data, 'lockedManually') &&
+        isOptionalBool(data, 'isLocked') &&
+        isOptionalString(data, 'avatarUrl', 2000) &&
+        isOptionalString(data, 'address', 300) &&
+        isOptionalString(data, 'province', 100) &&
+        isOptionalString(data, 'district', 100) &&
+        isOptionalString(data, 'ward', 100) &&
+        isOptionalString(data, 'streetDetail', 200) &&
+        isOptionalBool(data, 'needsPasswordReset') &&
+        isOptionalBool(data, 'needsProfileSetup') &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidSubAdminAccount(data) {
+      return data.keys().hasAll(['id', 'username', 'fullName', 'email', 'roleTitle', 'password', 'permissions', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'username', 'fullName', 'email', 'phone', 'roleTitle', 'departmentScope', 'password', 'permissions', 'isLocked', 'createdAt', 'createdBy', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160 &&
+        data.email is string && data.email.size() <= 200 &&
+        isOptionalString(data, 'phone', 32) &&
+        data.roleTitle is string && data.roleTitle.size() <= 120 &&
+        isOptionalString(data, 'departmentScope', 160) &&
+        data.password is string && data.password.size() <= 128 &&
+        data.permissions is list && data.permissions.size() <= 20 &&
+        (data.permissions.size() == 0 || (data.permissions[0] is string && data.permissions[0].size() <= 40)) &&
+        isOptionalBool(data, 'isLocked') &&
+        isOptionalString(data, 'createdAt', 32) &&
+        isOptionalString(data, 'createdBy', 128) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['id', 'studentId', 'classSectionId', 'timestamp', 'status', 'verifiedMethod', 'latitude', 'longitude', 'distanceMetres', 'photoCaptured', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'classSectionId', 'timestamp', 'status', 'verifiedMethod', 'latitude', 'longitude', 'distanceMetres', 'photoCaptured', 'isExcused', 'lateMinutes', 'sessionDate', 'sessionTimeSlot', 'checkInStatus', 'checkOutStatus', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.classSectionId is string && data.classSectionId.size() >= 1 && data.classSectionId.size() <= 128 &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.status in ['PRESENT', 'ABSENT', 'LATE'] &&
+        data.verifiedMethod in ['FACIAL_LIVENESS', 'MANUAL_LECTURER'] &&
+        (data.latitude is int || data.latitude is float) &&
+        (data.longitude is int || data.longitude is float) &&
+        (data.distanceMetres is int || data.distanceMetres is float) &&
+        data.photoCaptured is string && data.photoCaptured.size() <= 2000 &&
+        isOptionalBool(data, 'isExcused') &&
+        isOptionalNumber(data, 'lateMinutes') &&
+        isOptionalString(data, 'sessionDate', 32) &&
+        isOptionalString(data, 'sessionTimeSlot', 64) &&
+        isOptionalString(data, 'checkInStatus', 16) &&
+        isOptionalString(data, 'checkOutStatus', 16) &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidAcademicResult(data) {
+      return data.keys().hasAll(['id', 'studentId', 'courseName', 'credits', 'midtermGrade', 'finalGrade', 'averageGrade', 'letterGrade', 'semester', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'courseName', 'credits', 'midtermGrade', 'finalGrade', 'averageGrade', 'letterGrade', 'semester', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 200 &&
+        (data.credits is int || data.credits is float) &&
+        (data.midtermGrade is int || data.midtermGrade is float) &&
+        (data.finalGrade is int || data.finalGrade is float) &&
+        (data.averageGrade is int || data.averageGrade is float) &&
+        data.letterGrade is string && data.letterGrade.size() <= 8 &&
+        data.semester is string && data.semester.size() <= 120 &&
+        hasValidAuditFields(data);
+    }
+
+    function isValidFaceRecognitionLog(data) {
+      return data.keys().hasAll(['id', 'studentId', 'timestamp', 'success', 'updatedByUid', 'syncedAt']) &&
+        data.keys().hasOnly(['id', 'studentId', 'classSectionId', 'timestamp', 'success', 'similarityPercent', 'reason', 'updatedByUid', 'syncedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 128 &&
+        isOptionalString(data, 'classSectionId', 128) &&
+        data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64 &&
+        data.success is bool &&
+        isOptionalNumber(data, 'similarityPercent') &&
+        isOptionalString(data, 'reason', 300) &&
+        hasValidAuditFields(data);
+    }
+
+    // 4. Collection Match Blocks
+    match /admins/{adminUid} {
+      allow get: if isAdmin() && isValidId(adminUid);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(adminUid) && isValidAdminUser(incoming()) && incoming().uid == adminUid;
+      allow update: if isAdmin() && isValidId(adminUid) && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'displayName', 'updatedByUid', 'syncedAt']);
+      allow delete: if isOwnerEmailAdmin() && isValidId(adminUid);
+    }
+
+    match /systemMeta/{metaId} {
+      allow get: if isAdmin() && isValidId(metaId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(metaId) && isValidSystemMeta(incoming());
+      allow update: if isAdmin() && isValidId(metaId) && isValidSystemMeta(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['initialized', 'ownerEmail', 'version', 'updatedByUid', 'syncedAt']);
+      allow delete: if isOwnerEmailAdmin() && isValidId(metaId);
+    }
+
+    match /departments/{deptId} {
+      allow get: if isAdmin() && isValidId(deptId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(deptId) && isValidDepartment(incoming());
+      allow update: if isAdmin() && isValidId(deptId) && isValidDepartment(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(deptId);
+    }
+
+    match /adminClasses/{classId} {
+      allow get: if isAdmin() && isValidId(classId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(classId) && isValidAdminClass(incoming());
+      allow update: if isAdmin() && isValidId(classId) && isValidAdminClass(incoming());
+      allow delete: if isAdmin() && isValidId(classId);
+    }
+
+    match /courses/{courseId} {
+      allow get: if isAdmin() && isValidId(courseId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(courseId) && isValidCourse(incoming());
+      allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(courseId);
+    }
+
+    match /classes/{classSectionId} {
+      allow get: if isAdmin() && isValidId(classSectionId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(classSectionId) && isValidClassSection(incoming());
+      allow update: if isAdmin() && isValidId(classSectionId) && isValidClassSection(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(classSectionId);
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isAdmin() && isValidId(roomId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(roomId) && isValidPlayRoom(incoming());
+      allow update: if isAdmin() && isValidId(roomId) && isValidPlayRoom(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(roomId);
+    }
+
+    match /students/{studentId} {
+      allow get: if isAdmin() && isValidId(studentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(studentId) && isValidStudent(incoming());
+      allow update: if isAdmin() && isValidId(studentId) && isValidStudent(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(studentId);
+    }
+
+    match /teachers/{teacherId} {
+      allow get: if isAdmin() && isValidId(teacherId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(teacherId) && isValidTeacher(incoming());
+      allow update: if isAdmin() && isValidId(teacherId) && isValidTeacher(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(teacherId);
+    }
+
+    match /subAdmins/{subAdminId} {
+      allow get: if isAdmin() && isValidId(subAdminId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(subAdminId) && isValidSubAdminAccount(incoming());
+      allow update: if isAdmin() && isValidId(subAdminId) && isValidSubAdminAccount(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(subAdminId);
+    }
+
+    match /attendanceRecords/{recordId} {
+      allow get: if isAdmin() && isValidId(recordId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(recordId) && isValidAttendanceRecord(incoming());
+      allow update: if isAdmin() && isValidId(recordId) && isValidAttendanceRecord(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    match /academicResults/{resultId} {
+      allow get: if isAdmin() && isValidId(resultId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(resultId) && isValidAcademicResult(incoming());
+      allow update: if isAdmin() && isValidId(resultId) && isValidAcademicResult(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(resultId);
+    }
+
+    match /faceRecognitionLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidFaceRecognitionLog(incoming());
+      allow update: if isAdmin() && isValidId(logId) && isValidFaceRecognitionLog(incoming()) &&
+        incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+  }
+}
