@@ -203,6 +203,8 @@ export default function LecturerPortal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showProfilePass, setShowProfilePass] = useState(false);
+  const [showProfileNewPass, setShowProfileNewPass] = useState(false);
+  const [showProfileConfirmPass, setShowProfileConfirmPass] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
 
@@ -2387,26 +2389,46 @@ export default function LecturerPortal({
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
                       <label className="text-slate-500 font-bold uppercase block text-[10px]">Mật khẩu mới:</label>
-                      <input
-                        type={showProfilePass ? 'text' : 'password'}
-                        required
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-teal-500 font-mono"
-                        placeholder="••••••••"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showProfileNewPass ? 'text' : 'password'}
+                          required
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl pl-3 pr-10 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-teal-500 font-mono"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowProfileNewPass(v => !v)}
+                          className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                          title={showProfileNewPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                        >
+                          {showProfileNewPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="space-y-1">
                       <label className="text-slate-500 font-bold uppercase block text-[10px]">Nhập lại mật khẩu mới:</label>
-                      <input
-                        type={showProfilePass ? 'text' : 'password'}
-                        required
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-teal-500 font-mono"
-                        placeholder="••••••••"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showProfileConfirmPass ? 'text' : 'password'}
+                          required
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl pl-3 pr-10 py-2 text-xs focus:outline-none focus:ring-1 focus:ring-teal-500 font-mono"
+                          placeholder="••••••••"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowProfileConfirmPass(v => !v)}
+                          className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                          title={showProfileConfirmPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                        >
+                          {showProfileConfirmPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <PasswordStrengthChecklist password={newPassword} variant="light" />

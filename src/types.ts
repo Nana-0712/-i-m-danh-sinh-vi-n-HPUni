@@ -146,6 +146,7 @@ export interface Teacher {
   division?: string; // Bộ môn
   degree?: string; // Học vị (Thạc sĩ, Tiến sĩ, Phó Giáo sư...)
   phone: string;
+  dob?: string; // Ngày sinh (YYYY-MM-DD)
   password?: string; // Mật khẩu tài khoản giảng viên
   workStatus?: TeacherWorkStatus; // Trạng thái công tác
   lockedManually?: boolean; // Cờ khóa tay bởi quản trị viên

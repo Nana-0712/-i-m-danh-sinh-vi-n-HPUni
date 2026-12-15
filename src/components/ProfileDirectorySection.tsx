@@ -104,6 +104,7 @@ export default function ProfileDirectorySection({
   const [newSEmailEdited, setNewSEmailEdited] = useState(false);
   const [newSRecoveryEmail, setNewSRecoveryEmail] = useState('');
   const [newSPhone, setNewSPhone] = useState('');
+  const [newSAddress, setNewSAddress] = useState('');
   const [newSDept, setNewSDept] = useState('');
   const [newSMajor, setNewSMajor] = useState('');
   const [newSCohort, setNewSCohort] = useState('K21');
@@ -122,6 +123,8 @@ export default function ProfileDirectorySection({
   const [newTEmailEdited, setNewTEmailEdited] = useState(false);
   const [newTRecoveryEmail, setNewTRecoveryEmail] = useState('');
   const [newTPhone, setNewTPhone] = useState('');
+  const [newTDob, setNewTDob] = useState('');
+  const [newTAddress, setNewTAddress] = useState('');
   const [newTDept, setNewTDept] = useState('');
   const [newTDegree, setNewTDegree] = useState('Thạc sĩ');
   const [newTStatus, setNewTStatus] = useState<TeacherWorkStatus>('Đang công tác');
@@ -158,6 +161,7 @@ export default function ProfileDirectorySection({
   const [dTUsernameEdited, setDTUsernameEdited] = useState(false);
   const [dTName, setDTName] = useState('');
   const [dTAddress, setDTAddress] = useState('');
+  const [dTDob, setDTDob] = useState('');
   const [dTEmail, setDTEmail] = useState('');
   const [dTEmailEdited, setDTEmailEdited] = useState(false);
   const [dTRecoveryEmail, setDTRecoveryEmail] = useState('');
@@ -235,6 +239,7 @@ export default function ProfileDirectorySection({
       setNewSEmailEdited(false);
       setNewSRecoveryEmail('');
       setNewSPhone('');
+      setNewSAddress('');
       const firstDept = deptNames[0] || '';
       setNewSDept(firstDept);
       setNewSMajor('');
@@ -255,6 +260,8 @@ export default function ProfileDirectorySection({
       setNewTEmailEdited(false);
       setNewTRecoveryEmail('');
       setNewTPhone('');
+      setNewTDob('');
+      setNewTAddress('');
       setNewTDept(deptNames[0] || '');
       setNewTDegree('Thạc sĩ');
       setNewTStatus('Đang công tác');
@@ -330,7 +337,7 @@ export default function ProfileDirectorySection({
       cohort: extractCohort(newSClassId, newSCohort) || newSCohort.trim().toUpperCase(),
       dob: newSDob,
       phone: newSPhone.trim(),
-      address: '',
+      address: newSAddress.trim(),
       department: newSDept.trim(),
       major: deptMajors.length > 0 ? newSMajor.trim() : undefined,
       facialTemplateRegistered: false,
@@ -434,7 +441,8 @@ export default function ProfileDirectorySection({
       department: newTDept.trim(),
       degree: normalizedDegree,
       phone: newTPhone.trim(),
-      address: '',
+      address: newTAddress.trim(),
+      dob: newTDob || undefined,
       password: newTPassword || 'password',
       workStatus: newTStatus,
       lockedManually: false,
@@ -485,6 +493,7 @@ export default function ProfileDirectorySection({
     setDTUsernameEdited(false);
     setDTName(stripTeacherTitlePrefix(tc.name) || tc.name);
     setDTAddress(tc.address || '');
+    setDTDob(tc.dob || '');
     setDTEmail(resolveSchoolEmail(tc));
     setDTEmailEdited(false);
     setDTRecoveryEmail(resolveRecoveryEmail(tc));
@@ -744,6 +753,7 @@ export default function ProfileDirectorySection({
       username: cleanUsername,
       name: formattedName,
       address: dTAddress.trim(),
+      dob: dTDob || undefined,
       email: cleanSchoolEmail,
       recoveryEmail: cleanRecoveryEmail || undefined,
       phone: dTPhone.trim(),
@@ -1583,6 +1593,32 @@ export default function ProfileDirectorySection({
                 </div>
 
                 <div className="space-y-1">
+                  <label className="font-semibold text-slate-600 block">Số điện thoại</label>
+                  <input
+                    type="text"
+                    disabled={isViewOnly}
+                    value={dSPhone}
+                    onChange={(e) => setDSPhone(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-semibold text-slate-600 flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                    Địa chỉ liên hệ
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isViewOnly}
+                    value={dSAddress}
+                    onChange={(e) => setDSAddress(e.target.value)}
+                    placeholder={isViewOnly ? 'Sinh viên chưa cập nhật địa chỉ' : 'Nhập địa chỉ liên hệ...'}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
                   <label className="font-semibold text-slate-600 block">Email trường cấp (@hpuni.edu.vn)</label>
                   <input
                     type="email"
@@ -1597,79 +1633,56 @@ export default function ProfileDirectorySection({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
-                  <input
-                    type="email"
-                    disabled={isViewOnly}
-                    value={dSRecoveryEmail}
-                    onChange={(e) => setDSRecoveryEmail(e.target.value)}
-                    placeholder="sinhvien@gmail.com"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Số điện thoại</label>
-                  <input
-                    type="text"
-                    disabled={isViewOnly}
-                    value={dSPhone}
-                    onChange={(e) => setDSPhone(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Khoa đào tạo</label>
-                  <select
-                    disabled={isViewOnly}
-                    value={dSDept}
-                    onChange={(e) => {
-                      const nextDept = e.target.value;
-                      setDSDept(nextDept);
-                      const nextMajors = getMajorsForDept(nextDept);
-                      if (!nextMajors.includes(dSMajor)) {
-                        setDSMajor('');
-                      }
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="">-- Chọn Khoa --</option>
-                    {dSDept && !deptNames.includes(dSDept) && (
-                      <option value={dSDept}>{dSDept}</option>
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.6fr)] gap-4 items-start">
+                  <div className="space-y-2">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-600 block">Khoa đào tạo</label>
+                      <select
+                        disabled={isViewOnly}
+                        value={dSDept}
+                        onChange={(e) => {
+                          const nextDept = e.target.value;
+                          setDSDept(nextDept);
+                          const nextMajors = getMajorsForDept(nextDept);
+                          if (!nextMajors.includes(dSMajor)) {
+                            setDSMajor('');
+                          }
+                        }}
+                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="">-- Chọn Khoa --</option>
+                        {dSDept && !deptNames.includes(dSDept) && (
+                          <option value={dSDept}>{dSDept}</option>
+                        )}
+                        {deptNames.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {getMajorsForDept(dSDept).length > 0 && (
+                      <div className="space-y-1">
+                        <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
+                        <select
+                          disabled={isViewOnly}
+                          value={dSMajor}
+                          onChange={(e) => setDSMajor(e.target.value)}
+                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="">-- Chọn chuyên ngành --</option>
+                          {dSMajor && !getMajorsForDept(dSDept).includes(dSMajor) && (
+                            <option value={dSMajor}>{dSMajor}</option>
+                          )}
+                          {getMajorsForDept(dSDept).map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     )}
-                    {deptNames.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {getMajorsForDept(dSDept).length > 0 && (
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
-                    <select
-                      disabled={isViewOnly}
-                      value={dSMajor}
-                      onChange={(e) => setDSMajor(e.target.value)}
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="">-- Chọn chuyên ngành --</option>
-                      {dSMajor && !getMajorsForDept(dSDept).includes(dSMajor) && (
-                        <option value={dSMajor}>{dSMajor}</option>
-                      )}
-                      {getMajorsForDept(dSDept).map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
                   </div>
-                )}
-
-                <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Khóa</label>
                     <input
@@ -1681,7 +1694,7 @@ export default function ProfileDirectorySection({
                       className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono uppercase disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-                  <div className="space-y-1 col-span-2">
+                  <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">
                       Lớp hành chính (Chỉ xem)
                     </label>
@@ -1696,42 +1709,15 @@ export default function ProfileDirectorySection({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Trạng thái học tập</label>
-                  <select
-                    disabled={isViewOnly}
-                    value={dSStatus}
-                    onChange={(e) => {
-                      const next = e.target.value as StudentAcademicStatus;
-                      setDSStatus(next);
-                      if (next !== 'Bảo lưu' && next !== 'Tạm nghỉ' && next !== 'Thôi học') {
-                        setDSStatusReason('');
-                      }
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {STUDENT_ACADEMIC_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="font-semibold text-slate-600 block">Tên đăng nhập (= Mã sinh viên)</label>
+                  <input
+                    type="text"
+                    disabled
+                    readOnly
+                    value={dSId}
+                    className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-600 cursor-not-allowed"
+                  />
                 </div>
-
-                {(dSStatus === 'Bảo lưu' || dSStatus === 'Tạm nghỉ' || dSStatus === 'Thôi học') && (
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="font-semibold text-slate-600 block">
-                      Lý do {dSStatus.toLowerCase()} (nếu có)
-                    </label>
-                    <input
-                      type="text"
-                      disabled={isViewOnly}
-                      value={dSStatusReason}
-                      onChange={(e) => setDSStatusReason(e.target.value)}
-                      placeholder="Nhập lý do (không bắt buộc)..."
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                )}
 
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-600 block">Mật khẩu tài khoản</label>
@@ -1779,21 +1765,55 @@ export default function ProfileDirectorySection({
                   </div>
                 </div>
 
-                {/* Editable Contact Address */}
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="font-semibold text-slate-600 flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                    Địa chỉ liên hệ
-                  </label>
+                  <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
                   <input
-                    type="text"
+                    type="email"
                     disabled={isViewOnly}
-                    value={dSAddress}
-                    onChange={(e) => setDSAddress(e.target.value)}
-                    placeholder={isViewOnly ? 'Sinh viên chưa cập nhật địa chỉ' : 'Nhập địa chỉ liên hệ...'}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    value={dSRecoveryEmail}
+                    onChange={(e) => setDSRecoveryEmail(e.target.value)}
+                    placeholder="sinhvien@gmail.com"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
+
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-600 block">Trạng thái học tập</label>
+                  <select
+                    disabled={isViewOnly}
+                    value={dSStatus}
+                    onChange={(e) => {
+                      const next = e.target.value as StudentAcademicStatus;
+                      setDSStatus(next);
+                      if (next !== 'Bảo lưu' && next !== 'Tạm nghỉ' && next !== 'Thôi học') {
+                        setDSStatusReason('');
+                      }
+                    }}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {STUDENT_ACADEMIC_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {(dSStatus === 'Bảo lưu' || dSStatus === 'Tạm nghỉ' || dSStatus === 'Thôi học') && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-slate-600 block">
+                      Lý do {dSStatus.toLowerCase()} (nếu có)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isViewOnly}
+                      value={dSStatusReason}
+                      onChange={(e) => setDSStatusReason(e.target.value)}
+                      placeholder="Nhập lý do (không bắt buộc)..."
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Dual-Flag Lock Control Panel */}
@@ -2098,47 +2118,13 @@ export default function ProfileDirectorySection({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">
-                    Tên đăng nhập (họ tên_khoa)
-                  </label>
+                  <label className="font-semibold text-slate-600 block">Ngày sinh</label>
                   <input
-                    type="text"
-                    required
+                    type="date"
                     disabled={isViewOnly}
-                    value={dTUsername}
-                    onChange={(e) => {
-                      setDTUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
-                      setDTUsernameEdited(true);
-                    }}
-                    placeholder="VD: nguyenkhanhlinh_cntt"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Email trường cấp (@hpuni.edu.vn)</label>
-                  <input
-                    type="email"
-                    disabled={isViewOnly}
-                    value={dTEmail}
-                    onChange={(e) => {
-                      setDTEmail(e.target.value);
-                      setDTEmailEdited(true);
-                    }}
-                    placeholder="linhnk@hpuni.edu.vn"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
-                  <input
-                    type="email"
-                    disabled={isViewOnly}
-                    value={dTRecoveryEmail}
-                    onChange={(e) => setDTRecoveryEmail(e.target.value)}
-                    placeholder="giangvien@gmail.com"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    value={dTDob}
+                    onChange={(e) => setDTDob(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
 
@@ -2149,6 +2135,36 @@ export default function ProfileDirectorySection({
                     disabled={isViewOnly}
                     value={dTPhone}
                     onChange={(e) => setDTPhone(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-semibold text-slate-600 flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                    Địa chỉ liên hệ
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isViewOnly}
+                    value={dTAddress}
+                    onChange={(e) => setDTAddress(e.target.value)}
+                    placeholder={isViewOnly ? 'Giảng viên chưa cập nhật địa chỉ' : 'Nhập địa chỉ liên hệ...'}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="font-semibold text-slate-600 block">Email trường cấp (@hpuni.edu.vn)</label>
+                  <input
+                    type="email"
+                    disabled={isViewOnly}
+                    value={dTEmail}
+                    onChange={(e) => {
+                      setDTEmail(e.target.value);
+                      setDTEmailEdited(true);
+                    }}
+                    placeholder="linhnk@hpuni.edu.vn"
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -2203,19 +2219,21 @@ export default function ProfileDirectorySection({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Trạng thái công tác</label>
-                  <select
+                  <label className="font-semibold text-slate-600 block">
+                    Tên đăng nhập (họ tên_khoa)
+                  </label>
+                  <input
+                    type="text"
+                    required
                     disabled={isViewOnly}
-                    value={dTStatus}
-                    onChange={(e) => setDTStatus(e.target.value as TeacherWorkStatus)}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {TEACHER_WORK_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
+                    value={dTUsername}
+                    onChange={(e) => {
+                      setDTUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
+                      setDTUsernameEdited(true);
+                    }}
+                    placeholder="VD: nguyenkhanhlinh_cntt"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -2263,20 +2281,32 @@ export default function ProfileDirectorySection({
                   </div>
                 </div>
 
-                {/* Editable Contact Address */}
                 <div className="space-y-1 sm:col-span-2">
-                  <label className="font-semibold text-slate-600 flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                    Địa chỉ liên hệ
-                  </label>
+                  <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
                   <input
-                    type="text"
+                    type="email"
                     disabled={isViewOnly}
-                    value={dTAddress}
-                    onChange={(e) => setDTAddress(e.target.value)}
-                    placeholder={isViewOnly ? 'Giảng viên chưa cập nhật địa chỉ' : 'Nhập địa chỉ liên hệ...'}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    value={dTRecoveryEmail}
+                    onChange={(e) => setDTRecoveryEmail(e.target.value)}
+                    placeholder="giangvien@gmail.com"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-semibold text-slate-600 block">Trạng thái công tác</label>
+                  <select
+                    disabled={isViewOnly}
+                    value={dTStatus}
+                    onChange={(e) => setDTStatus(e.target.value as TeacherWorkStatus)}
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {TEACHER_WORK_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -2449,7 +2479,7 @@ export default function ProfileDirectorySection({
       {/* ================= MODAL TẠO HỒ SƠ MỚI ================= */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h4 className="font-extrabold text-slate-900 text-sm">
                 {mode === 'student' ? 'Thêm hồ sơ Sinh viên mới' : 'Thêm hồ sơ Giảng viên mới'}
@@ -2483,6 +2513,7 @@ export default function ProfileDirectorySection({
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Họ và Tên</label>
                     <input
@@ -2500,7 +2531,42 @@ export default function ProfileDirectorySection({
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
+
                   <div className="space-y-1">
+                    <label className="font-semibold text-slate-600 block">Ngày sinh</label>
+                    <input
+                      type="date"
+                      value={newSDob}
+                      onChange={(e) => setNewSDob(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-600 block">Số điện thoại</label>
+                    <input
+                      type="text"
+                      value={newSPhone}
+                      onChange={(e) => setNewSPhone(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-slate-600 flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                      Địa chỉ liên hệ
+                    </label>
+                    <input
+                      type="text"
+                      value={newSAddress}
+                      onChange={(e) => setNewSAddress(e.target.value)}
+                      placeholder="Nhập địa chỉ liên hệ..."
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
                     <label className="font-semibold text-slate-600 block">
                       Email trường cấp (@hpuni.edu.vn)
                     </label>
@@ -2515,70 +2581,52 @@ export default function ProfileDirectorySection({
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">
-                      Gmail khôi phục (SV tự điền khi kích hoạt)
-                    </label>
-                    <input
-                      type="email"
-                      value={newSRecoveryEmail}
-                      onChange={(e) => setNewSRecoveryEmail(e.target.value)}
-                      placeholder="Để trống nếu SV tự nhập khi kích hoạt..."
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Số điện thoại</label>
-                    <input
-                      type="text"
-                      value={newSPhone}
-                      onChange={(e) => setNewSPhone(e.target.value)}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Khoa</label>
-                    <select
-                      required
-                      value={newSDept}
-                      onChange={(e) => {
-                        setNewSDept(e.target.value);
-                        setNewSMajor('');
-                      }}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="">-- Chọn Khoa --</option>
-                      {deptNames.map((d) => (
-                        <option key={d} value={d}>
-                          {d}
-                        </option>
-                      ))}
-                    </select>
-                    {deptNames.length === 0 && (
-                      <p className="text-[11px] text-amber-700 font-medium">
-                        Chưa có Khoa nào. Vui lòng tạo Khoa trong mục Quản lý Khoa trước.
-                      </p>
-                    )}
-                  </div>
-                  {getMajorsForDept(newSDept).length > 0 && (
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
-                      <select
-                        required
-                        value={newSMajor}
-                        onChange={(e) => setNewSMajor(e.target.value)}
-                        className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      >
-                        <option value="">-- Chọn chuyên ngành --</option>
-                        {getMajorsForDept(newSDept).map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
+
+                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.6fr)] gap-4 items-start">
+                    <div className="space-y-2">
+                      <div className="space-y-1">
+                        <label className="font-semibold text-slate-600 block">Khoa đào tạo</label>
+                        <select
+                          required
+                          value={newSDept}
+                          onChange={(e) => {
+                            setNewSDept(e.target.value);
+                            setNewSMajor('');
+                          }}
+                          className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        >
+                          <option value="">-- Chọn Khoa --</option>
+                          {deptNames.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                        {deptNames.length === 0 && (
+                          <p className="text-[11px] text-amber-700 font-medium">
+                            Chưa có Khoa nào. Vui lòng tạo Khoa trong mục Quản lý Khoa trước.
+                          </p>
+                        )}
+                      </div>
+                      {getMajorsForDept(newSDept).length > 0 && (
+                        <div className="space-y-1">
+                          <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
+                          <select
+                            required
+                            value={newSMajor}
+                            onChange={(e) => setNewSMajor(e.target.value)}
+                            className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          >
+                            <option value="">-- Chọn chuyên ngành --</option>
+                            {getMajorsForDept(newSDept).map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
-                  )}
-                  <div className="grid grid-cols-3 gap-2">
                     <div className="space-y-1">
                       <label className="font-semibold text-slate-600 block">Khóa</label>
                       <input
@@ -2588,8 +2636,8 @@ export default function ProfileDirectorySection({
                         className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
-                    <div className="space-y-1 col-span-2">
-                      <label className="font-semibold text-slate-600 block">Lớp</label>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-slate-600 block">Lớp hành chính</label>
                       <input
                         type="text"
                         value={newSClassId}
@@ -2602,15 +2650,51 @@ export default function ProfileDirectorySection({
                       />
                     </div>
                   </div>
+
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Ngày sinh</label>
+                    <label className="font-semibold text-slate-600 block">Tên đăng nhập (= Mã sinh viên)</label>
                     <input
-                      type="date"
-                      value={newSDob}
-                      onChange={(e) => setNewSDob(e.target.value)}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      type="text"
+                      disabled
+                      readOnly
+                      value={newSId || ''}
+                      className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-600 cursor-not-allowed"
                     />
                   </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-600 block">Mật khẩu khởi tạo</label>
+                    <div className="relative">
+                      <input
+                        type={showNewSPassword ? 'text' : 'password'}
+                        value={newSPassword}
+                        onChange={(e) => setNewSPassword(e.target.value)}
+                        className="w-full border border-slate-200 rounded-xl pl-3 pr-9 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewSPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                        title={showNewSPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      >
+                        {showNewSPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-slate-600 block">
+                      Gmail khôi phục (SV tự điền khi kích hoạt)
+                    </label>
+                    <input
+                      type="email"
+                      value={newSRecoveryEmail}
+                      onChange={(e) => setNewSRecoveryEmail(e.target.value)}
+                      placeholder="Để trống nếu SV tự nhập khi kích hoạt..."
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Trạng thái học tập</label>
                     <select
@@ -2631,6 +2715,7 @@ export default function ProfileDirectorySection({
                       ))}
                     </select>
                   </div>
+
                   {(newSStatus === 'Bảo lưu' || newSStatus === 'Tạm nghỉ' || newSStatus === 'Thôi học') && (
                     <div className="space-y-1 sm:col-span-2">
                       <label className="font-semibold text-slate-600 block">
@@ -2645,25 +2730,6 @@ export default function ProfileDirectorySection({
                       />
                     </div>
                   )}
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="font-semibold text-slate-600 block">Mật khẩu khởi tạo</label>
-                    <div className="relative">
-                      <input
-                        type={showNewSPassword ? 'text' : 'password'}
-                        value={newSPassword}
-                        onChange={(e) => setNewSPassword(e.target.value)}
-                        className="w-full border border-slate-200 rounded-xl pl-3 pr-9 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowNewSPassword((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                        title={showNewSPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                      >
-                        {showNewSPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-                  </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                   <button
@@ -2701,6 +2767,7 @@ export default function ProfileDirectorySection({
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Họ và Tên</label>
                     <input
@@ -2736,23 +2803,42 @@ export default function ProfileDirectorySection({
                       </p>
                     )}
                   </div>
+
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">
-                      Tên đăng nhập (họ tên_khoa)
-                    </label>
+                    <label className="font-semibold text-slate-600 block">Ngày sinh</label>
+                    <input
+                      type="date"
+                      value={newTDob}
+                      onChange={(e) => setNewTDob(e.target.value)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-600 block">Số điện thoại</label>
                     <input
                       type="text"
-                      required
-                      value={newTUsername}
-                      onChange={(e) => {
-                        setNewTUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
-                        setNewTUsernameEdited(true);
-                      }}
-                      placeholder="nguyenkhanhlinh_cntt"
+                      value={newTPhone}
+                      onChange={(e) => setNewTPhone(e.target.value)}
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-                  <div className="space-y-1">
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-slate-600 flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                      Địa chỉ liên hệ
+                    </label>
+                    <input
+                      type="text"
+                      value={newTAddress}
+                      onChange={(e) => setNewTAddress(e.target.value)}
+                      placeholder="Nhập địa chỉ liên hệ..."
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
                     <label className="font-semibold text-slate-600 block">Email trường cấp (@hpuni.edu.vn)</label>
                     <input
                       type="email"
@@ -2765,25 +2851,7 @@ export default function ProfileDirectorySection({
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Gmail khôi phục (GV tự điền khi kích hoạt)</label>
-                    <input
-                      type="email"
-                      value={newTRecoveryEmail}
-                      onChange={(e) => setNewTRecoveryEmail(e.target.value)}
-                      placeholder="Để trống nếu GV tự nhập khi kích hoạt..."
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Số điện thoại</label>
-                    <input
-                      type="text"
-                      value={newTPhone}
-                      onChange={(e) => setNewTPhone(e.target.value)}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Khoa</label>
                     <select
@@ -2818,6 +2886,7 @@ export default function ProfileDirectorySection({
                       </p>
                     )}
                   </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Học vị</label>
                     <select
@@ -2832,20 +2901,24 @@ export default function ProfileDirectorySection({
                       ))}
                     </select>
                   </div>
+
                   <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Trạng thái công tác</label>
-                    <select
-                      value={newTStatus}
-                      onChange={(e) => setNewTStatus(e.target.value as TeacherWorkStatus)}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      {TEACHER_WORK_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
+                    <label className="font-semibold text-slate-600 block">
+                      Tên đăng nhập (họ tên_khoa)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newTUsername}
+                      onChange={(e) => {
+                        setNewTUsername(e.target.value.toLowerCase().replace(/\s+/g, ''));
+                        setNewTUsernameEdited(true);
+                      }}
+                      placeholder="nguyenkhanhlinh_cntt"
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
                   </div>
+
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Mật khẩu khởi tạo</label>
                     <div className="relative">
@@ -2864,6 +2937,32 @@ export default function ProfileDirectorySection({
                         {showNewTPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       </button>
                     </div>
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-slate-600 block">Gmail khôi phục (GV tự điền khi kích hoạt)</label>
+                    <input
+                      type="email"
+                      value={newTRecoveryEmail}
+                      onChange={(e) => setNewTRecoveryEmail(e.target.value)}
+                      placeholder="Để trống nếu GV tự nhập khi kích hoạt..."
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-slate-600 block">Trạng thái công tác</label>
+                    <select
+                      value={newTStatus}
+                      onChange={(e) => setNewTStatus(e.target.value as TeacherWorkStatus)}
+                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      {TEACHER_WORK_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

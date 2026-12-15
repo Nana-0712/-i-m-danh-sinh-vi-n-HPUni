@@ -216,6 +216,8 @@ export default function StudentPortal({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
 
@@ -2212,6 +2214,16 @@ export default function StudentPortal({
                             />
                           </div>
                           <div className="space-y-1">
+                            <label className="text-xs text-slate-400 font-semibold uppercase">Tên đăng nhập (Mã sinh viên)</label>
+                            <input
+                              type="text"
+                              disabled
+                              readOnly
+                              value={student.id}
+                              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-500 font-mono cursor-not-allowed"
+                            />
+                          </div>
+                          <div className="space-y-1">
                             <label className="text-xs text-slate-400 font-semibold uppercase">Ngày sinh (Không được sửa)</label>
                             <input
                               type="date"
@@ -2500,23 +2512,43 @@ export default function StudentPortal({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1">
                         <label className="text-xs text-slate-400 font-semibold uppercase">Mật khẩu mới</label>
-                        <input
-                          type="password"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          placeholder="Tối thiểu 8 ký tự, đủ loại ký tự"
-                        />
+                        <div className="relative">
+                          <input
+                            type={showNewPass ? 'text' : 'password'}
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            placeholder="Tối thiểu 8 ký tự, đủ loại ký tự"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPass((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            title={showNewPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                          >
+                            {showNewPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
                       </div>
                       <div className="space-y-1">
                         <label className="text-xs text-slate-400 font-semibold uppercase">Nhập lại mật khẩu mới</label>
-                        <input
-                          type="password"
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          placeholder="Mật khẩu khớp nhau"
-                        />
+                        <div className="relative">
+                          <input
+                            type={showConfirmPass ? 'text' : 'password'}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            placeholder="Mật khẩu khớp nhau"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPass((v) => !v)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                            title={showConfirmPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                          >
+                            {showConfirmPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <PasswordStrengthChecklist password={newPassword} variant="light" />

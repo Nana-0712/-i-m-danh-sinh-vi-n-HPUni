@@ -233,6 +233,7 @@ function serializeTeacher(item: Teacher, uid: string) {
     division: clampOptionalStr(item.division, FIELD_LIMITS.shortName),
     degree: clampOptionalStr(item.degree, FIELD_LIMITS.degree),
     phone: clampStr(item.phone, FIELD_LIMITS.phone),
+    dob: clampOptionalStr(item.dob, FIELD_LIMITS.dateShort),
     password: clampOptionalStr(item.password, FIELD_LIMITS.password),
     workStatus: clampOptionalStr(item.workStatus, FIELD_LIMITS.status),
     lockedManually: typeof item.lockedManually === 'boolean' ? item.lockedManually : undefined,
