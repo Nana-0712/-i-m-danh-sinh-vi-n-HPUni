@@ -48,6 +48,7 @@ import {
   isValidStudentId,
   isValidTeacherId,
   resolveRecoveryEmail,
+  maskEmail,
   resolveSchoolEmail,
   resolveTeacherUsername,
 } from '../lib/emailUtils.ts';
@@ -144,6 +145,7 @@ export default function ProfileDirectorySection({
   const [dSEmail, setDSEmail] = useState('');
   const [dSEmailEdited, setDSEmailEdited] = useState(false);
   const [dSRecoveryEmail, setDSRecoveryEmail] = useState('');
+  const [dSRecoveryChanging, setDSRecoveryChanging] = useState(false);
   const [dSPhone, setDSPhone] = useState('');
   const [dSDept, setDSDept] = useState('');
   const [dSMajor, setDSMajor] = useState('');
@@ -165,6 +167,7 @@ export default function ProfileDirectorySection({
   const [dTEmail, setDTEmail] = useState('');
   const [dTEmailEdited, setDTEmailEdited] = useState(false);
   const [dTRecoveryEmail, setDTRecoveryEmail] = useState('');
+  const [dTRecoveryChanging, setDTRecoveryChanging] = useState(false);
   const [dTPhone, setDTPhone] = useState('');
   const [dTDept, setDTDept] = useState('');
   const [dTDegree, setDTDegree] = useState('');
@@ -173,7 +176,6 @@ export default function ProfileDirectorySection({
   const [dTPassword, setTDetailPassword] = useState('password');
   const [dTLockedManually, setDTLockedManually] = useState(false);
 
-  const [showDetailPassword, setShowDetailPassword] = useState(false);
   const [showNewSPassword, setShowNewSPassword] = useState(false);
   const [showNewTPassword, setShowNewTPassword] = useState(false);
 
@@ -282,7 +284,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
       );
       return;
     }
@@ -470,6 +472,7 @@ export default function ProfileDirectorySection({
     setDSEmail(resolveSchoolEmail(st));
     setDSEmailEdited(false);
     setDSRecoveryEmail(resolveRecoveryEmail(st));
+    setDSRecoveryChanging(false);
     setDSPhone(st.phone || '');
     setDSDept(st.department || '');
     setDSMajor(st.major || '');
@@ -480,7 +483,6 @@ export default function ProfileDirectorySection({
     setDSStatusReason(st.academicStatusReason || '');
     setDSPassword(st.password || 'password');
     setDSLockedManually(lockInfo.lockedManually);
-    setShowDetailPassword(false);
   };
 
   const openTeacherDetail = (tc: Teacher, modalMode: 'view' | 'edit' = 'view') => {
@@ -497,6 +499,7 @@ export default function ProfileDirectorySection({
     setDTEmail(resolveSchoolEmail(tc));
     setDTEmailEdited(false);
     setDTRecoveryEmail(resolveRecoveryEmail(tc));
+    setDTRecoveryChanging(false);
     setDTPhone(tc.phone || '');
     setDTDept(tc.department || '');
     setDTDegree(normalizeTeacherDegree(tc.degree));
@@ -504,7 +507,6 @@ export default function ProfileDirectorySection({
     setDTStatus(lockInfo.workStatus);
     setTDetailPassword(tc.password || 'password');
     setDTLockedManually(lockInfo.lockedManually);
-    setShowDetailPassword(false);
   };
 
   const handleSaveStudentDetail = (e: React.FormEvent) => {
@@ -519,7 +521,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
       );
       return;
     }
@@ -616,7 +618,7 @@ export default function ProfileDirectorySection({
       changes.push(`Email trường cấp: ${detailStudent.email || prevSchoolEmail || 'Trống'} → ${updated.email || 'Trống'}`);
     }
     if (prevRecovery !== (updated.recoveryEmail || '')) {
-      changes.push(`Gmail khôi phục: ${prevRecovery || 'Trống'} → ${updated.recoveryEmail || 'Trống'}`);
+      changes.push(`Gmail khôi phục: ${maskEmail(prevRecovery) || 'Trống'} → ${maskEmail(updated.recoveryEmail) || 'Trống'}`);
     }
     if ((detailStudent.phone || '').trim() !== (updated.phone || '')) {
       changes.push(`Số điện thoại: ${detailStudent.phone || 'Trống'} → ${updated.phone || 'Trống'}`);
@@ -786,7 +788,7 @@ export default function ProfileDirectorySection({
       changes.push(`Email trường cấp: ${detailTeacher.email || prevSchoolEmail || 'Trống'} → ${updated.email || 'Trống'}`);
     }
     if (prevRecovery !== (updated.recoveryEmail || '')) {
-      changes.push(`Gmail khôi phục: ${prevRecovery || 'Trống'} → ${updated.recoveryEmail || 'Trống'}`);
+      changes.push(`Gmail khôi phục: ${maskEmail(prevRecovery) || 'Trống'} → ${maskEmail(updated.recoveryEmail) || 'Trống'}`);
     }
     if ((detailTeacher.phone || '').trim() !== (updated.phone || '')) {
       changes.push(`Số điện thoại: ${detailTeacher.phone || 'Trống'} → ${updated.phone || 'Trống'}`);
@@ -929,7 +931,7 @@ export default function ProfileDirectorySection({
             department: st.department || '—',
             major: st.major || '—',
             email: resolveSchoolEmail(st) || '—',
-            recoveryEmail: resolveRecoveryEmail(st) || '—',
+            recoveryEmail: maskEmail(resolveRecoveryEmail(st)) || '—',
             phone: st.phone || '—',
             address: st.address || 'Chưa cập nhật',
             academicStatus: lockInfo.academicStatus,
@@ -972,7 +974,7 @@ export default function ProfileDirectorySection({
           degree: normalizeTeacherDegree(tc.degree),
           department: tc.department || '—',
           email: resolveSchoolEmail(tc) || '—',
-          recoveryEmail: resolveRecoveryEmail(tc) || '—',
+          recoveryEmail: maskEmail(resolveRecoveryEmail(tc)) || '—',
           phone: tc.phone || '—',
           address: tc.address || 'Chưa cập nhật',
           classCount: getTeacherClasses(tc.id).length,
@@ -1722,23 +1724,14 @@ export default function ProfileDirectorySection({
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-600 block">Mật khẩu tài khoản</label>
                   <div className="flex items-center gap-1.5">
-                    <div className="relative flex-1">
-                      <input
-                        type={showDetailPassword ? 'text' : 'password'}
-                        disabled={isViewOnly}
-                        value={dSPassword}
-                        onChange={(e) => setDSPassword(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-9 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowDetailPassword((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                        title={showDetailPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                      >
-                        {showDetailPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                    <input
+                      type="password"
+                      disabled
+                      readOnly
+                      value="••••••••"
+                      title="Quản trị viên không được xem mật khẩu của người dùng"
+                      className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-500 cursor-not-allowed"
+                    />
                     {!isViewOnly && (
                       <button
                         type="button"
@@ -1753,7 +1746,7 @@ export default function ProfileDirectorySection({
                           onUpdateStudent(resetStudent, detailStudent.id);
                           triggerAlert(
                             'Đã đặt lại mật khẩu',
-                            `Mật khẩu sinh viên ${detailStudent.name} đã được đặt lại về "password".`
+                            `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${detailStudent.id} (sinh viên ${detailStudent.name}). Mật khẩu: password`
                           );
                         }}
                         className="px-2.5 py-2 border border-teal-200 bg-teal-50 hover:bg-teal-600 hover:text-white text-teal-700 rounded-xl font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
@@ -1763,18 +1756,55 @@ export default function ProfileDirectorySection({
                       </button>
                     )}
                   </div>
+                  <p className="text-[11px] text-slate-400">Mật khẩu được ẩn. Bấm "Đặt lại" để đưa về mật khẩu ban đầu.</p>
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
                   <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
-                  <input
-                    type="email"
-                    disabled={isViewOnly}
-                    value={dSRecoveryEmail}
-                    onChange={(e) => setDSRecoveryEmail(e.target.value)}
-                    placeholder="sinhvien@gmail.com"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                  {dSRecoveryChanging && !isViewOnly ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="email"
+                        autoFocus
+                        value={dSRecoveryEmail}
+                        onChange={(e) => setDSRecoveryEmail(e.target.value)}
+                        placeholder="Nhập Gmail khôi phục mới, VD: sinhvien@gmail.com"
+                        className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDSRecoveryEmail(resolveRecoveryEmail(detailStudent));
+                          setDSRecoveryChanging(false);
+                        }}
+                        className="px-2.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 rounded-xl font-bold cursor-pointer shrink-0"
+                      >
+                        Hủy đổi
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        disabled
+                        readOnly
+                        value={maskEmail(dSRecoveryEmail) || 'Sinh viên chưa đăng ký Gmail khôi phục'}
+                        className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-600 cursor-not-allowed"
+                      />
+                      {!isViewOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDSRecoveryEmail('');
+                            setDSRecoveryChanging(true);
+                          }}
+                          className="px-2.5 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-xl font-bold cursor-pointer shrink-0 transition-colors"
+                        >
+                          Đổi Gmail
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -2002,7 +2032,7 @@ export default function ProfileDirectorySection({
                 />
                 {isViewOnly ? (
                   <div className="space-y-1 max-w-md">
-                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên</div>
+                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên (Chỉ xem)</div>
                     <p className="text-[11px] text-slate-500">
                       {detailTeacher.avatarUrl
                         ? 'Ảnh thẻ do giảng viên tự cung cấp trên tài khoản cá nhân.'
@@ -2239,22 +2269,14 @@ export default function ProfileDirectorySection({
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-600 block">Mật khẩu tài khoản</label>
                   <div className="flex items-center gap-1.5">
-                    <div className="relative flex-1">
-                      <input
-                        type={showDetailPassword ? 'text' : 'password'}
-                        disabled={isViewOnly}
-                        value={dTPassword}
-                        onChange={(e) => setTDetailPassword(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-9 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowDetailPassword((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                      >
-                        {showDetailPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
+                    <input
+                      type="password"
+                      disabled
+                      readOnly
+                      value="••••••••"
+                      title="Quản trị viên không được xem mật khẩu của người dùng"
+                      className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-500 cursor-not-allowed"
+                    />
                     {!isViewOnly && (
                       <button
                         type="button"
@@ -2269,7 +2291,7 @@ export default function ProfileDirectorySection({
                           onUpdateTeacher(resetTeacher, detailTeacher.id);
                           triggerAlert(
                             'Đã đặt lại mật khẩu',
-                            `Mật khẩu giảng viên ${detailTeacher.name} đã được đặt lại về "password".`
+                            `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${resolveTeacherUsername(detailTeacher, departments)} (giảng viên ${detailTeacher.name}). Mật khẩu: password`
                           );
                         }}
                         className="px-2.5 py-2 border border-teal-200 bg-teal-50 hover:bg-teal-600 hover:text-white text-teal-700 rounded-xl font-bold inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
@@ -2279,18 +2301,55 @@ export default function ProfileDirectorySection({
                       </button>
                     )}
                   </div>
+                  <p className="text-[11px] text-slate-400">Mật khẩu được ẩn. Bấm "Đặt lại" để đưa về mật khẩu ban đầu.</p>
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
                   <label className="font-semibold text-slate-600 block">Gmail khôi phục mật khẩu</label>
-                  <input
-                    type="email"
-                    disabled={isViewOnly}
-                    value={dTRecoveryEmail}
-                    onChange={(e) => setDTRecoveryEmail(e.target.value)}
-                    placeholder="giangvien@gmail.com"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                  {dTRecoveryChanging && !isViewOnly ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="email"
+                        autoFocus
+                        value={dTRecoveryEmail}
+                        onChange={(e) => setDTRecoveryEmail(e.target.value)}
+                        placeholder="Nhập Gmail khôi phục mới, VD: giangvien@gmail.com"
+                        className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDTRecoveryEmail(resolveRecoveryEmail(detailTeacher));
+                          setDTRecoveryChanging(false);
+                        }}
+                        className="px-2.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 rounded-xl font-bold cursor-pointer shrink-0"
+                      >
+                        Hủy đổi
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        disabled
+                        readOnly
+                        value={maskEmail(dTRecoveryEmail) || 'Giảng viên chưa đăng ký Gmail khôi phục'}
+                        className="flex-1 min-w-0 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 font-mono text-slate-600 cursor-not-allowed"
+                      />
+                      {!isViewOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDTRecoveryEmail('');
+                            setDTRecoveryChanging(true);
+                          }}
+                          className="px-2.5 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 rounded-xl font-bold cursor-pointer shrink-0 transition-colors"
+                        >
+                          Đổi Gmail
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -2509,7 +2568,7 @@ export default function ProfileDirectorySection({
                       onChange={(e) =>
                         setNewSId(e.target.value.replace(/\D/g, '').slice(0, STUDENT_ID_LENGTH))
                       }
-                      placeholder="nhập mã sinh viên"
+                      placeholder="VD: 202600000001"
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>

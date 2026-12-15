@@ -287,3 +287,16 @@ export function normalizeTeacherProfile(
     recoveryEmail: recovery || undefined,
   };
 }
+
+/** Che một phần email để hiển thị cho quản trị viên, VD: nguyenvanan@gmail.com -> ng*******n@gmail.com */
+export function maskEmail(email?: string): string {
+  const clean = (email || '').trim();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0) return clean;
+  const local = clean.slice(0, at);
+  const domain = clean.slice(at + 1);
+  if (local.length <= 2) return `${local[0]}*@${domain}`;
+  const keepStart = local.length <= 4 ? 1 : 2;
+  const hidden = Math.max(3, local.length - keepStart - 1);
+  return `${local.slice(0, keepStart)}${'*'.repeat(hidden)}${local.slice(-1)}@${domain}`;
+}
