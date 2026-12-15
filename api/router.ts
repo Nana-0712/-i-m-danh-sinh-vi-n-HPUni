@@ -873,9 +873,10 @@ async function handleFaceVerify(db: Db, actor: Actor, body: Doc) {
   if (actor.session.role !== 'STUDENT') throw new HttpError(403, 'Chỉ sinh viên mới điểm danh bằng khuôn mặt.');
   const rawList = Array.isArray(body.descriptors) ? body.descriptors : body.descriptor ? [body.descriptor] : [];
   const descriptors = rawList.slice(0, 5).map(parseDescriptor).filter((d: number[] | null): d is number[] => d !== null);
-  if (descriptors.length < 2) {
-    throw new HttpError(400, 'Không đủ khung hình rõ mặt để xác thực. Vui lòng giữ mặt trong khung và thử lại.');
+  if (descriptors.length === 0) {
+    throw new HttpError(400, 'Không nhận được khung hình rõ mặt để xác thực. Vui lòng giữ mặt trong khung và thử lại.');
   }
+  // 3 khung -> cần 2 khớp; 2 khung -> cần 2; 1 khung (bản web cũ) -> cần chính khung đó khớp
   const ownId = actor.session.id;
   const ownTemplate = await db.get(FACE_COLLECTION, toDocId(ownId));
   const own = templateDescriptors(ownTemplate);

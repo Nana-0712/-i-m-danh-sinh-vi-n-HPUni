@@ -246,6 +246,14 @@ export default function StudentPortal({
   const [currentYawDeg, setCurrentYawDeg] = useState(0);
   const [currentPitchDeg, setCurrentPitchDeg] = useState(0);
   const [isVerifyingOnServer, setIsVerifyingOnServer] = useState(false);
+  const [attendanceSuccess, setAttendanceSuccess] = useState<{
+    className: string;
+    classId: string;
+    time: string;
+    isLate: boolean;
+    lateMinutes: number;
+    similarityPercent?: number;
+  } | null>(null);
   const [noFaceHintVisible, setNoFaceHintVisible] = useState(false);
   const noFaceSinceRef = useRef<number | null>(null);
   const stageHoldCountRef = useRef(0);
@@ -689,7 +697,14 @@ export default function StudentPortal({
       livenessPollTimerRef.current = null;
     }
 
-    const liveCapturedUrl = captureFrameAsDataUrl(0.9);
+    // Chụp 3 khung hình liên tiếp (cách nhau ~0,35 giây) để xác thực chắc chắn hơn 1 ảnh
+    const verifyFrames: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const frame = captureFrameAsDataUrl(0.9);
+      if (frame) verifyFrames.push(frame);
+      if (i < 2) await new Promise((r) => setTimeout(r, 350));
+    }
+    const liveCapturedUrl = verifyFrames[0] || null;
 
     if (!liveCapturedUrl) {
       setLivenessError('Không chụp được ảnh thật từ camera. Vui lòng thử lại.');
@@ -703,7 +718,7 @@ export default function StudentPortal({
       const verifyResult = await verifyFace({
         studentId: student.id,
         classSectionId: activeAttendanceClass.id,
-        imageDataUrl: liveCapturedUrl,
+        imageDataUrls: verifyFrames,
       });
 
       setIsVerifyingOnServer(false);
@@ -790,12 +805,18 @@ export default function StudentPortal({
 
       onAddAttendance(newRec);
       stopCamera();
+      setAttendanceSuccess({
+        className: activeAttendanceClass.name,
+        classId: activeAttendanceClass.id,
+        time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+        isLate,
+        lateMinutes: lateMins ?? 0,
+        similarityPercent: verifyResult.similarityPercent,
+      });
     } catch (err) {
-      console.error('Lỗi kết nối tới Python Face Server lúc điểm danh:', err);
+      console.error('Lỗi khi xác thực khuôn mặt:', err);
       setIsVerifyingOnServer(false);
-      setLivenessError(
-        'Không kết nối được tới Face Server (Python/FastAPI). Hãy chắc chắn server đang chạy (uvicorn app.main:app --port 8787 trong thư mục backend/).'
-      );
+      setLivenessError('Không xác thực được khuôn mặt do lỗi kết nối. Vui lòng kiểm tra mạng và thử lại.');
       stopCamera();
     }
   };
@@ -1295,6 +1316,50 @@ export default function StudentPortal({
               transition={{ duration: 0.25 }}
               className="space-y-6"
             >
+              {attendanceSuccess && (
+                <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl text-center space-y-4">
+                    <div className="mx-auto h-16 w-16 rounded-full bg-emerald-100 flex items-center justify-center">
+                      <CheckCircle className="h-9 w-9 text-emerald-600" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="text-lg font-extrabold text-slate-900">Điểm danh thành công!</h3>
+                      <p className="text-sm text-slate-600">
+                        {attendanceSuccess.className} <span className="font-mono text-xs text-slate-400">({attendanceSuccess.classId})</span>
+                      </p>
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-xs text-left space-y-1.5">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Thời gian</span>
+                        <span className="font-bold text-slate-900">{attendanceSuccess.time}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Trạng thái</span>
+                        <span className={`font-bold ${attendanceSuccess.isLate ? 'text-amber-600' : 'text-emerald-600'}`}>
+                          {attendanceSuccess.isLate ? `Đi muộn ${attendanceSuccess.lateMinutes} phút` : 'Có mặt đúng giờ'}
+                        </span>
+                      </div>
+                      {typeof attendanceSuccess.similarityPercent === 'number' && (
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">Độ khớp khuôn mặt</span>
+                          <span className="font-bold text-slate-900">{attendanceSuccess.similarityPercent.toFixed(1)}%</span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttendanceSuccess(null);
+                        handleCancelAttendance();
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {attendanceStep === 'scanning' && activeAttendanceClass ? (
                 /* ACTIVE FACE LIVENESS MULTI-STAGE SCANNER */
                 <div className="bg-slate-900 text-white rounded-3xl border border-slate-700 shadow-2xl p-6 md:p-8 max-w-3xl mx-auto">
@@ -1579,7 +1644,7 @@ export default function StudentPortal({
                   <div className="mt-6 border-t border-slate-800 pt-5 flex items-center justify-between text-xs text-slate-400 font-mono">
                     <span className="flex items-center gap-2 text-blue-300">
                       <span className="h-2 w-2 rounded-full bg-blue-500 animate-ping"></span>
-                      {isVerifyingOnServer ? 'Đang xác thực khuôn mặt với server Python...' : scanningMessage}
+                      {isVerifyingOnServer ? 'Đang xác thực khuôn mặt (3 khung hình)...' : scanningMessage}
                     </span>
                     <span>face_recognition + OpenCV</span>
                   </div>

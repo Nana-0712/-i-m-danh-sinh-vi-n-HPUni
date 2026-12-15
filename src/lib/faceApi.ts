@@ -182,6 +182,10 @@ async function extractDescriptor(dataUrl: string, label: string): Promise<number
   if (detections.length > 1) {
     throw new Error(`${label}: phát hiện ${detections.length} khuôn mặt. Chỉ được có MỘT người trong khung hình.`);
   }
+  const box = detections[0].detection.box;
+  if (Math.min(box.width, box.height) < 70) {
+    throw new Error(`${label}: khuôn mặt quá nhỏ/xa camera. Vui lòng đưa mặt lại gần hơn.`);
+  }
   return Array.from(detections[0].descriptor).map((v) => Math.round(v * 1e6) / 1e6);
 }
 
@@ -225,21 +229,32 @@ export async function registerFace(params: {
   });
 }
 
-/** Xác thực điểm danh: trích đặc trưng ảnh vừa chụp, máy chủ so khớp với mẫu đã đăng ký. */
+/**
+ * Xác thực điểm danh bằng NHIỀU khung hình (khuyến nghị 3): trích đặc trưng từng khung trên
+ * trình duyệt, máy chủ so khớp với mẫu đã đăng ký và với các sinh viên khác.
+ */
 export async function verifyFace(params: {
   studentId: string;
   classSectionId: string;
-  imageDataUrl: string;
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
 }): Promise<VerifyFaceResponse> {
-  let descriptor: number[];
-  try {
-    descriptor = await extractDescriptor(params.imageDataUrl, 'ảnh chụp điểm danh');
-  } catch (err: any) {
-    return { ok: false, similarityPercent: 0, detail: err?.message || 'Không phân tích được ảnh.' };
+  const urls = params.imageDataUrls?.length ? params.imageDataUrls : params.imageDataUrl ? [params.imageDataUrl] : [];
+  const descriptors: number[][] = [];
+  let lastError = '';
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      descriptors.push(await extractDescriptor(urls[i], `ảnh chụp điểm danh ${i + 1}`));
+    } catch (err: any) {
+      lastError = err?.message || 'Không phân tích được ảnh.';
+    }
+  }
+  if (descriptors.length < Math.min(2, urls.length)) {
+    return { ok: false, similarityPercent: 0, detail: lastError || 'Không phân tích được ảnh chụp điểm danh.' };
   }
   return postFaceApi<VerifyFaceResponse>('verify', {
     classSectionId: params.classSectionId,
-    descriptor,
+    descriptors,
   });
 }
 
