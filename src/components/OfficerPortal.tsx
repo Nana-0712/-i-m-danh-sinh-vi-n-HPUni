@@ -226,7 +226,8 @@ export default function OfficerPortal({
       : null;
 
   const hasPermission = (perm: OfficerPermissionKey): boolean => {
-    if (!currentSubAdmin) return true; // Root admin has full access
+    if (currentOfficerId === 'ADMIN_CB01') return true; // Quản trị gốc có toàn quyền
+    if (!currentSubAdmin) return false; // Không tìm thấy tài khoản phân quyền -> không cấp quyền
     return currentSubAdmin.permissions.includes(perm);
   };
 

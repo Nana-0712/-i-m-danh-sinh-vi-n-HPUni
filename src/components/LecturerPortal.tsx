@@ -14,6 +14,7 @@ import { Teacher, Student, ClassSection, AttendanceRecord, PlayRoom, Course, Dep
 import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
+import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
 import { formatTeacherNameWithTitle } from '../lib/accountLock.ts';
 import {
@@ -451,7 +452,7 @@ export default function LecturerPortal({
 
   // INTERCEPT: FIRST TIME LOGIN PASSWORD RESET & PROFILE SETUP WIZARD FOR LECTURERS
   if (teacher.needsPasswordReset || teacher.needsProfileSetup) {
-    const handleWizPassSubmit = (e: React.FormEvent) => {
+    const handleWizPassSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       setWizPassErr('');
       const cleanRecovery = wizRecoveryEmail.trim();
@@ -472,12 +473,18 @@ export default function LecturerPortal({
         setWizPassErr(strengthErr);
         return;
       }
-      if (wizNewPass === 'password' || wizNewPass === teacher.password) {
+      if (wizNewPass === 'password') {
         setWizPassErr('Mật khẩu mới không được trùng với mật khẩu mặc định/hiện tại.');
         return;
       }
       if (wizNewPass !== wizConfPass) {
         setWizPassErr('Mật khẩu xác nhận không trùng khớp.');
+        return;
+      }
+
+      const res = await changeOwnPasswordRequest({ newPassword: wizNewPass, recoveryEmail: cleanRecovery });
+      if (!res.ok) {
+        setWizPassErr(res.message || 'Không lưu được mật khẩu mới. Vui lòng thử lại.');
         return;
       }
 
@@ -487,7 +494,6 @@ export default function LecturerPortal({
           ...teacher,
           email: schoolEmail,
           recoveryEmail: cleanRecovery,
-          password: wizNewPass,
           needsPasswordReset: false
         });
       }
@@ -940,18 +946,13 @@ export default function LecturerPortal({
     }, 500);
   };
 
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordError('');
     setPasswordSuccess('');
 
     if (!currentPassword || !newPassword || !confirmPassword) {
       setPasswordError('Vui lòng nhập đầy đủ các trường yêu cầu.');
-      return;
-    }
-
-    if (currentPassword !== teacher.password) {
-      setPasswordError('Mật khẩu hiện tại không chính xác.');
       return;
     }
 
@@ -967,19 +968,17 @@ export default function LecturerPortal({
     }
 
     setIsUpdatingProfile(true);
-    setTimeout(() => {
-      if (onUpdateTeacher) {
-        onUpdateTeacher({
-          ...teacher,
-          password: newPassword
-        });
-      }
-      setIsUpdatingProfile(false);
-      setPasswordSuccess('Đổi mật khẩu tài khoản thành công!');
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-    }, 850);
+    // Máy chủ kiểm tra mật khẩu hiện tại và lưu mật khẩu mới
+    const res = await changeOwnPasswordRequest({ currentPassword, newPassword });
+    setIsUpdatingProfile(false);
+    if (!res.ok) {
+      setPasswordError(res.message || 'Đổi mật khẩu thất bại. Vui lòng thử lại.');
+      return;
+    }
+    setPasswordSuccess('Đổi mật khẩu tài khoản thành công!');
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
   };
 
   // EXPORT TO REAL XLSX WITH TITLE & AUTO ROW HEIGHT
@@ -1661,7 +1660,7 @@ export default function LecturerPortal({
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Nhập mã sinh viên, tên hoặc từ khóa..."
+                      placeholder="Nhập mã sinh viên (VD: 202600000001), tên hoặc từ khóa..."
                       value={searchStudentTerm}
                       onChange={(e) => setSearchStudentTerm(e.target.value)}
                       className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-500"

@@ -5,7 +5,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   Student,
   Teacher,
@@ -41,24 +40,52 @@ import {
   normalizeStudentProfile,
   normalizeTeacherProfile,
 } from './lib/emailUtils.ts';
-import { auth, AUTHORIZED_FIREBASE_OWNER_EMAIL, googleProvider } from './firebase.ts';
 import {
-  checkBootstrapExists,
-  deleteEntityFromFirestore,
-  isAuthorizedAdminFirebaseEmail,
-  purgeSampleRecordsFromFirestore,
-  saveEntityToFirestore,
-  subscribeToAllCollections,
-  syncSnapshotToFirestore,
-} from './lib/firebaseSync.ts';
+  deleteEntity as deleteEntityFromFirestore,
+  saveEntity,
+  fetchServerData,
+  getSessionToken,
+  hasPendingWrites,
+  logoutRequest,
+  onSessionExpired,
+  type ServerCollectionName,
+  type ServerDataResponse,
+} from './lib/serverApi.ts';
 
 import StudentPortal from './components/StudentPortal.tsx';
 import LecturerPortal from './components/LecturerPortal.tsx';
 import OfficerPortal from './components/OfficerPortal.tsx';
 import LoginScreen from './components/LoginScreen.tsx';
+import { replaceClassOnAllPrograms } from './lib/studentPrograms.ts';
 
 const SAMPLE_PURGED_STORAGE_KEY = 'ehpuni_sample_purged_v1';
-const FIRESTORE_SAMPLE_PURGED_STORAGE_KEY = 'ehpuni_firestore_sample_purged_v1';
+const DATA_STORAGE_KEYS = [
+  'ehpuni_students',
+  'ehpuni_teachers',
+  'ehpuni_classes',
+  'ehpuni_courses',
+  'ehpuni_attendance_recs',
+  'ehpuni_academic_results',
+  'ehpuni_rooms',
+  'ehpuni_departments',
+  'ehpuni_admin_classes',
+  'ehpuni_sub_admins',
+  'ehpuni_face_logs',
+];
+
+/** Ghi lên máy chủ; khi đổi mã (rename) dùng saveEntityToFirestore(col, entity, previousId). */
+const saveEntityToFirestore = <T extends { id: string }>(col: ServerCollectionName, entity: T, previousId?: string) =>
+  saveEntity(col, entity, previousId);
+
+/** Gộp bản ghi mới (theo id) vào danh sách hiện có. */
+function mergeById<T extends { id: string }>(prev: T[], changed: T[], removedIds: Set<string>): T[] {
+  if (changed.length === 0 && removedIds.size === 0) return prev;
+  const byId = new Map(changed.map((c) => [c.id, c]));
+  const next = prev.filter((p) => !removedIds.has(p.id)).map((p) => byId.get(p.id) || p);
+  const existingIds = new Set(prev.map((p) => p.id));
+  for (const c of changed) if (!existingIds.has(c.id) && !removedIds.has(c.id)) next.push(c);
+  return next;
+}
 
 function purgeSampleRecordsFromLocalStorageOnce() {
   try {
@@ -167,140 +194,54 @@ export default function App() {
     return saved ? JSON.parse(saved) : [];
   });
 
-  // --- Firebase Auth & Firestore Synchronization State (silent background sync) ---
-  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [firebaseBootstrapDone, setFirebaseBootstrapDone] = useState(false);
-  const autoSyncAttemptedRef = useRef(false);
-
-  const isAuthorizedFirebaseSession = Boolean(
-    firebaseUser && isAuthorizedAdminFirebaseEmail(firebaseUser.email, firebaseUser.emailVerified)
-  );
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setFirebaseAuthReady(true);
-
-      if (!user) {
-        setFirebaseBootstrapDone(false);
-        return;
+  // --- Đồng bộ dữ liệu qua API máy chủ (không cần đăng nhập Gmail) ---
+  const isAuthorizedFirebaseSession = Boolean(getSessionToken());
+  const [serverDataReady, setServerDataReady] = useState(false);
+  const [serverError, setServerError] = useState('');
+  const [syncErrorToast, setSyncErrorToast] = useState('');
+  const serverCursorRef = useRef(0);
+  const applyServerData = (payload: ServerDataResponse) => {
+    const { data, incremental, deletions } = payload;
+    const removed = (col: ServerCollectionName) =>
+      new Set((deletions || []).filter((d) => d.collection === col).map((d) => d.id));
+    const apply = <T extends { id: string }>(
+      col: ServerCollectionName,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      normalize: (item: T) => T = (x) => x
+    ) => {
+      const items = ((data[col] || []) as T[]).map(normalize);
+      if (incremental) {
+        setter((prev) => mergeById(prev, items, removed(col)));
+      } else {
+        setter(items);
       }
-
-      if (!isAuthorizedAdminFirebaseEmail(user.email, user.emailVerified)) {
-        setFirebaseBootstrapDone(false);
-        return;
-      }
-
-      try {
-        if (localStorage.getItem(FIRESTORE_SAMPLE_PURGED_STORAGE_KEY) !== 'true') {
-          await purgeSampleRecordsFromFirestore(SAMPLE_RECORD_IDS);
-          localStorage.setItem(FIRESTORE_SAMPLE_PURGED_STORAGE_KEY, 'true');
-        }
-        const bootstrapped = await checkBootstrapExists();
-        if (!bootstrapped && !autoSyncAttemptedRef.current) {
-          autoSyncAttemptedRef.current = true;
-          await syncSnapshotToFirestore({
-            departments,
-            adminClasses,
-            courses,
-            classes,
-            rooms,
-            students,
-            teachers,
-            subAdmins,
-            attendanceRecords,
-            academicResults,
-            faceRecognitionLogs,
-          });
-          setFirebaseBootstrapDone(true);
-        } else {
-          setFirebaseBootstrapDone(bootstrapped);
-        }
-      } catch {
-        // Silent fallback to local state when offline or unauthorized
-      }
-    });
-
-    return unsubscribe;
-  }, []);
-
-  // Subscribe to real-time Firestore collections strictly when auth is ready & verified owner is signed in
-  useEffect(() => {
-    if (!firebaseAuthReady || !firebaseUser || !isAuthorizedFirebaseSession || !firebaseBootstrapDone) {
-      return;
-    }
-
-    const unsubscribe = subscribeToAllCollections({
-      onDepartments: (items) => {
-        departmentsRef.current = items;
-        setDepartments(items);
-        setTeachers((prev) =>
-          prev.map((t) => (t.username ? t : normalizeTeacherLock(normalizeTeacherProfile(t, items))))
-        );
-      },
-      onAdminClasses: (items) => setAdminClasses(items),
-      onCourses: (items) => setCourses(items),
-      onClasses: (items) => {
-        setClasses(items.map((c) => ({ ...c, lessonSessions: fillLessonSessions(c) })));
-      },
-      onRooms: (items) => setRooms(items),
-      onStudents: (items) =>
-        setStudents(items.map((s) => normalizeStudentLock(normalizeStudentProfile(s)))),
-      onTeachers: (items) =>
-        setTeachers(
-          items.map((t) => normalizeTeacherLock(normalizeTeacherProfile(t, departmentsRef.current)))
-        ),
-      onSubAdmins: (items) => setSubAdmins(items),
-      onAttendanceRecords: (items) => setAttendanceRecords(items),
-      onAcademicResults: (items) => setAcademicResults(items),
-      onFaceRecognitionLogs: (items) => setFaceRecognitionLogs(items),
-      onSyncError: () => {
-        // Keep silent in UI; local state remains active
-      },
-    });
-
-    return unsubscribe;
-  }, [firebaseAuthReady, firebaseUser?.uid, isAuthorizedFirebaseSession, firebaseBootstrapDone]);
-
-  const handleSilentConnectFirebase = async () => {
-    if (auth.currentUser) {
-      if (!isAuthorizedAdminFirebaseEmail(auth.currentUser.email, auth.currentUser.emailVerified)) {
-        await signOut(auth).catch(() => {});
-      }
-      return;
-    }
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (!isAuthorizedAdminFirebaseEmail(cred.user.email, cred.user.emailVerified)) {
-        await signOut(auth);
-        return;
-      }
-      if (localStorage.getItem(FIRESTORE_SAMPLE_PURGED_STORAGE_KEY) !== 'true') {
-        await purgeSampleRecordsFromFirestore(SAMPLE_RECORD_IDS);
-        localStorage.setItem(FIRESTORE_SAMPLE_PURGED_STORAGE_KEY, 'true');
-      }
-      const bootstrapped = await checkBootstrapExists();
-      if (!bootstrapped) {
-        await syncSnapshotToFirestore({
-          departments,
-          adminClasses,
-          courses,
-          classes,
-          rooms,
-          students,
-          teachers,
-          subAdmins,
-          attendanceRecords,
-          academicResults,
-          faceRecognitionLogs,
-        });
-      }
-      setFirebaseBootstrapDone(true);
-    } catch {
-      // Silent background auth attempt
-    }
+    };
+    const nextDepartments = (data.departments || []) as Department[];
+    if (!incremental) departmentsRef.current = nextDepartments;
+    apply<Department>('departments', setDepartments);
+    apply<AdminClass>('adminClasses', setAdminClasses);
+    apply<Course>('courses', setCourses);
+    apply<ClassSection>('classes', setClasses, (c) => ({ ...c, lessonSessions: fillLessonSessions(c) }));
+    apply<PlayRoom>('rooms', setRooms);
+    apply<Student>('students', setStudents, (st) => normalizeStudentLock(normalizeStudentProfile(st)));
+    apply<Teacher>('teachers', setTeachers, (t) =>
+      normalizeTeacherLock(normalizeTeacherProfile(t, departmentsRef.current))
+    );
+    apply<SubAdminAccount>('subAdmins', setSubAdmins);
+    apply<AttendanceRecord>('attendanceRecords', setAttendanceRecords);
+    apply<AcademicResult>('academicResults', setAcademicResults);
+    apply<FaceRecognitionLog>('faceRecognitionLogs', setFaceRecognitionLogs);
   };
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const msg = (e as CustomEvent).detail || 'Lưu dữ liệu lên máy chủ thất bại.';
+      setSyncErrorToast(String(msg));
+      window.setTimeout(() => setSyncErrorToast(''), 6000);
+    };
+    window.addEventListener('ehpuni:sync-error', handler);
+    return () => window.removeEventListener('ehpuni:sync-error', handler);
+  }, []);
 
   // Save changes to localStorage for local cache
   useEffect(() => {
@@ -462,44 +403,30 @@ export default function App() {
     const targetOldId = previousId || updatedCls.id;
     setAdminClasses((prev) => prev.map((c) => (c.id === targetOldId ? updatedCls : c)));
     if (isAuthorizedFirebaseSession) {
-      if (previousId && previousId !== updatedCls.id) {
-        void deleteEntityFromFirestore('adminClasses', previousId);
-      }
-      void saveEntityToFirestore('adminClasses', updatedCls);
+      void saveEntityToFirestore('adminClasses', updatedCls, previousId);
     }
     if (previousId) {
+      // Cập nhật mọi chương trình (ngành chính + chương trình 2, 3...) đang thuộc lớp cũ
       const affectedStudents = students
-        .filter((s) => s.classId === targetOldId)
-        .map((s) => ({
-          ...s,
-          classId: updatedCls.id,
-          cohort: updatedCls.cohort || s.cohort,
-          department: updatedCls.department || s.department,
-          major: updatedCls.major !== undefined ? updatedCls.major : s.major,
-        }));
-      setStudents((prev) =>
-        prev.map((s) =>
-          s.classId === targetOldId
-            ? {
-                ...s,
-                classId: updatedCls.id,
-                cohort: updatedCls.cohort || s.cohort,
-                department: updatedCls.department || s.department,
-                major: updatedCls.major !== undefined ? updatedCls.major : s.major,
-              }
-            : s
-        )
-      );
-      if (isAuthorizedFirebaseSession) {
-        affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
+        .map((s) => replaceClassOnAllPrograms(s, targetOldId, updatedCls.id, updatedCls))
+        .filter((s): s is Student => s !== null);
+      if (affectedStudents.length > 0) {
+        const byId = new Map(affectedStudents.map((s) => [s.id, s]));
+        setStudents((prev) => prev.map((s) => byId.get(s.id) || s));
+        if (isAuthorizedFirebaseSession) {
+          affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
+        }
       }
     }
   };
 
   const handleDeleteAdminClass = (classId: string) => {
-    const affectedStudents = students.filter((s) => s.classId === classId).map((s) => ({ ...s, classId: '' }));
+    const affectedStudents = students
+      .map((s) => replaceClassOnAllPrograms(s, classId, ''))
+      .filter((s): s is Student => s !== null);
+    const affectedById = new Map(affectedStudents.map((s) => [s.id, s]));
     setAdminClasses((prev) => prev.filter((c) => c.id !== classId));
-    setStudents((prev) => prev.map((s) => (s.classId === classId ? { ...s, classId: '' } : s)));
+    setStudents((prev) => prev.map((s) => affectedById.get(s.id) || s));
     if (isAuthorizedFirebaseSession) {
       void deleteEntityFromFirestore('adminClasses', classId);
       affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
@@ -643,8 +570,8 @@ export default function App() {
       }
 
       if (isAuthorizedFirebaseSession) {
-        void deleteEntityFromFirestore('teachers', previousId);
-        void saveEntityToFirestore('teachers', normalized);
+        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
+        void saveEntityToFirestore('teachers', normalized, previousId);
         affectedClasses.forEach((c) => void saveEntityToFirestore('classes', c));
         affectedAdminClasses.forEach((ac) => void saveEntityToFirestore('adminClasses', ac));
       }
@@ -687,8 +614,8 @@ export default function App() {
         );
       }
       if (isAuthorizedFirebaseSession) {
-        void deleteEntityFromFirestore('courses', previousId);
-        void saveEntityToFirestore('courses', updatedCourse);
+        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
+        void saveEntityToFirestore('courses', updatedCourse, previousId);
         affectedClasses.forEach((c) => void saveEntityToFirestore('classes', c));
       }
       return;
@@ -767,8 +694,8 @@ export default function App() {
       }
 
       if (isAuthorizedFirebaseSession) {
-        void deleteEntityFromFirestore('classes', previousId);
-        void saveEntityToFirestore('classes', hydrated);
+        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
+        void saveEntityToFirestore('classes', hydrated, previousId);
         affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
         affectedAttendance.forEach((r) => void saveEntityToFirestore('attendanceRecords', r));
         affectedFaceLogs.forEach((fl) => void saveEntityToFirestore('faceRecognitionLogs', fl));
@@ -855,7 +782,80 @@ export default function App() {
     localStorage.setItem('ehpuni_selected_officer_id', selectedOfficerId);
   }, [selectedOfficerId]);
 
+  const clearLocalDataCache = () => {
+    DATA_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k));
+    setStudents([]);
+    setTeachers([]);
+    setClasses([]);
+    setCourses([]);
+    setAttendanceRecords([]);
+    setAcademicResults([]);
+    setRooms([]);
+    setDepartments([]);
+    setAdminClasses([]);
+    setSubAdmins([]);
+    setFaceRecognitionLogs([]);
+  };
+
+  const performLogout = () => {
+    logoutRequest();
+    setIsLoggedIn(false);
+    setServerDataReady(false);
+    serverCursorRef.current = 0;
+    clearLocalDataCache();
+  };
+
+  // Phiên hết hạn hoặc không còn hợp lệ -> đăng xuất
+  useEffect(() => onSessionExpired(() => performLogout()), []);
+
+  // Không có phiên máy chủ (VD: phiên cũ trước khi nâng cấp) -> yêu cầu đăng nhập lại
+  useEffect(() => {
+    if (isLoggedIn && !getSessionToken()) performLogout();
+  }, [isLoggedIn]);
+
+  // Tải dữ liệu lần đầu sau khi đăng nhập, sau đó cập nhật phần thay đổi mỗi phút / khi quay lại tab
+  useEffect(() => {
+    if (!isLoggedIn || !getSessionToken()) return;
+    let cancelled = false;
+    let lastPoll = 0;
+    serverCursorRef.current = 0;
+    setServerError('');
+
+    const load = async (full: boolean) => {
+      if (!full && (hasPendingWrites() || serverCursorRef.current === 0)) return;
+      lastPoll = Date.now();
+      const res = await fetchServerData(full ? undefined : serverCursorRef.current);
+      if (cancelled) return;
+      if (!res.ok || !res.data) {
+        if (full) setServerError(res.message || 'Không tải được dữ liệu từ máy chủ.');
+        return;
+      }
+      applyServerData(res.data);
+      serverCursorRef.current = res.data.cursor;
+      setServerError('');
+      setServerDataReady(true);
+    };
+
+    void load(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(false);
+    }, 60000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastPoll > 15000) void load(false);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [isLoggedIn, activeRole, selectedStudentId, selectedTeacherId, selectedOfficerId]);
+
   const handleLoginSuccess = (role: UserRole, id: string) => {
+    clearLocalDataCache();
+    setServerDataReady(false);
     setActiveRole(role);
     if (role === 'STUDENT') {
       setSelectedStudentId(id);
@@ -868,17 +868,15 @@ export default function App() {
   };
 
   // Get active student or teacher details from state
-  const currentStudentObj =
-    students.find((s) => s.id === selectedStudentId) || students[0] || null;
-  const currentTeacherObj =
-    teachers.find((t) => t.id === selectedTeacherId) || teachers[0] || null;
+  const currentStudentObj = students.find((s) => s.id === selectedStudentId) || null;
+  const currentTeacherObj = teachers.find((t) => t.id === selectedTeacherId) || null;
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn || !serverDataReady) return;
     if ((activeRole === 'STUDENT' && !currentStudentObj) || (activeRole === 'LECTURER' && !currentTeacherObj)) {
       setIsLoggedIn(false);
     }
-  }, [isLoggedIn, activeRole, currentStudentObj, currentTeacherObj]);
+  }, [isLoggedIn, serverDataReady, activeRole, currentStudentObj, currentTeacherObj]);
 
   // --- Core CRUD Handlers passed as Props ---
   const handleRegisterFace = (studentId: string, imageUri: string) => {
@@ -1061,8 +1059,8 @@ export default function App() {
       }
 
       if (isAuthorizedFirebaseSession) {
-        void deleteEntityFromFirestore('students', previousId);
-        void saveEntityToFirestore('students', normalized);
+        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
+        void saveEntityToFirestore('students', normalized, previousId);
         affectedAttendance.forEach((r) => void saveEntityToFirestore('attendanceRecords', r));
         affectedResults.forEach((ar) => void saveEntityToFirestore('academicResults', ar));
         affectedFaceLogs.forEach((fl) => void saveEntityToFirestore('faceRecognitionLogs', fl));
@@ -1078,14 +1076,46 @@ export default function App() {
   return (
     <div className="bg-slate-50 min-h-screen text-slate-900">
       <main className="min-h-screen">
-        {!isLoggedIn || (activeRole === 'STUDENT' && !currentStudentObj) || (activeRole === 'LECTURER' && !currentTeacherObj) ? (
+        {isLoggedIn && !serverDataReady ? (
+          <div className="min-h-screen flex items-center justify-center p-6">
+            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-8 max-w-sm w-full text-center space-y-3">
+              {serverError ? (
+                <>
+                  <AlertTriangle className="h-8 w-8 text-amber-500 mx-auto" />
+                  <p className="text-sm font-bold text-slate-900">Không tải được dữ liệu</p>
+                  <p className="text-xs text-slate-600">{serverError}</p>
+                  <div className="flex justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Thử lại
+                    </button>
+                    <button
+                      type="button"
+                      onClick={performLogout}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Đăng xuất
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="h-8 w-8 mx-auto rounded-full border-4 border-blue-200 border-t-blue-600 animate-spin" />
+                  <p className="text-sm font-bold text-slate-900">Đang tải dữ liệu...</p>
+                </>
+              )}
+            </div>
+          </div>
+        ) : !isLoggedIn || (activeRole === 'STUDENT' && !currentStudentObj) || (activeRole === 'LECTURER' && !currentTeacherObj) ? (
           <LoginScreen
             students={students}
             teachers={teachers}
             departments={departments}
             subAdmins={subAdmins}
             onLoginSuccess={handleLoginSuccess}
-            onEnsureFirebaseAuth={handleSilentConnectFirebase}
           />
         ) : (
           <>
@@ -1170,6 +1200,13 @@ export default function App() {
         )}
       </main>
 
+      {syncErrorToast && (
+        <div className="fixed bottom-4 right-4 z-[60] max-w-sm bg-red-600 text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-lg flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{syncErrorToast}</span>
+        </div>
+      )}
+
       {/* Logout Confirmation Modal */}
       {showLogoutConfirm && (
         <div
@@ -1204,7 +1241,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setShowLogoutConfirm(false);
-                  setIsLoggedIn(false);
+                  performLogout();
                 }}
                 className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-bold text-white cursor-pointer"
               >

@@ -102,6 +102,17 @@ export interface AdminClass {
   createdAt?: string;
 }
 
+/** Chương trình đào tạo bổ sung (chương trình thứ 2, 3, ...) của sinh viên học thêm ngành. */
+export interface StudentProgram {
+  id: string; // Mã định danh nội bộ của chương trình (VD: P2-1734239000000)
+  department: string; // Khoa đào tạo
+  major?: string; // Chuyên ngành (nếu có)
+  cohort?: string; // Khóa
+  classId?: string; // Lớp hành chính (chỉ được gán qua mục Quản lý Lớp)
+  academicStatus?: StudentAcademicStatus; // Trạng thái học tập riêng của chương trình
+  academicStatusReason?: string;
+}
+
 export interface Student {
   id: string; // MSV: Mã sinh viên gồm 12 chữ số (e.g. 202600000001)
   name: string;
@@ -132,6 +143,7 @@ export interface Student {
   enrolledClassIds?: string[]; // Danh sách mã lớp học phần đăng ký học
   academicStatus?: StudentAcademicStatus; // Trạng thái học tập
   academicStatusReason?: string; // Lý do bảo lưu, tạm nghỉ hoặc thôi học (nếu có)
+  extraPrograms?: StudentProgram[]; // Chương trình đào tạo thứ 2, 3, ... (ngành học chính dùng các trường department/major/cohort/classId/academicStatus ở trên)
   lockedManually?: boolean; // Cờ khóa tay bởi quản trị viên
   isLocked?: boolean; // Khóa tài khoản sinh viên (true nếu lockedManually || trạng thái tự khóa)
 }

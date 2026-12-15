@@ -15,8 +15,9 @@ import { Student, Teacher, ClassSection, AttendanceRecord, AcademicResult, FaceR
 import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
+import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
-import { formatTeacherNameWithTitle } from '../lib/accountLock.ts';
+import { formatTeacherNameWithTitle, isLockedByPrimaryProgram } from '../lib/accountLock.ts';
 import {
   resolveRecoveryEmail,
   resolveSchoolEmail,
@@ -316,7 +317,7 @@ export default function StudentPortal({
   };
 
   // Handle password change
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordError('');
     setPasswordSuccess('');
@@ -335,16 +336,12 @@ export default function StudentPortal({
       return;
     }
 
-    // Simulate success
-    if (currentPassword !== student.password) {
-         setPasswordError('Mật khẩu hiện tại không đúng.');
-         return;
-      }
- 
-      onUpdateStudent({
-         ...student,
-         password: newPassword
-     });
+    // Máy chủ kiểm tra mật khẩu hiện tại và lưu mật khẩu mới
+    const res = await changeOwnPasswordRequest({ currentPassword, newPassword });
+    if (!res.ok) {
+      setPasswordError(res.message || 'Đổi mật khẩu thất bại. Vui lòng thử lại.');
+      return;
+    }
 
       setPasswordSuccess('Đã đổi mật khẩu thành công!');
 
@@ -810,7 +807,7 @@ export default function StudentPortal({
 
   // INTERCEPT: FIRST TIME LOGIN PASSWORD RESET & PROFILE SETUP WIZARD
   if (student.needsPasswordReset || student.needsProfileSetup) {
-    const handleWizPassSubmit = (e: React.FormEvent) => {
+    const handleWizPassSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
       setWizPassErr('');
       const cleanRecovery = wizRecoveryEmail.trim();
@@ -831,7 +828,7 @@ export default function StudentPortal({
         setWizPassErr(strengthErr);
         return;
       }
-      if (wizNewPass === 'password' || wizNewPass === student.password) {
+      if (wizNewPass === 'password') {
         setWizPassErr('Mật khẩu mới không được trùng với mật khẩu mặc định/hiện tại.');
         return;
       }
@@ -840,12 +837,17 @@ export default function StudentPortal({
         return;
       }
 
+      const res = await changeOwnPasswordRequest({ newPassword: wizNewPass, recoveryEmail: cleanRecovery });
+      if (!res.ok) {
+        setWizPassErr(res.message || 'Không lưu được mật khẩu mới. Vui lòng thử lại.');
+        return;
+      }
+
       setRecoveryEmail(cleanRecovery);
       onUpdateStudent({
         ...student,
         email: schoolEmail,
         recoveryEmail: cleanRecovery,
-        password: wizNewPass,
         needsPasswordReset: false
       });
       
@@ -2250,6 +2252,31 @@ export default function StudentPortal({
                                 value={student.major || 'Chưa cập nhật'}
                                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-500 cursor-not-allowed"
                               />
+                            </div>
+                          )}
+                          {(student.extraPrograms || []).length > 0 && (
+                            <div className="space-y-2 md:col-span-2">
+                              <label className="text-xs text-slate-400 font-semibold uppercase">Chương trình học thêm</label>
+                              <div className="space-y-2">
+                                {(student.extraPrograms || []).map((p, idx) => {
+                                  const lockedByMain = isLockedByPrimaryProgram(student.academicStatus);
+                                  return (
+                                    <div
+                                      key={p.id}
+                                      className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1"
+                                    >
+                                      <span className="font-bold text-indigo-700">Chương trình {idx + 2}</span>
+                                      <span>Khoa: {p.department}</span>
+                                      {p.major && <span>Chuyên ngành: {p.major}</span>}
+                                      {p.cohort && <span>Khóa: {p.cohort}</span>}
+                                      <span>Lớp: {p.classId || 'Chưa phân lớp'}</span>
+                                      <span className={lockedByMain ? 'text-red-600 font-semibold' : 'font-semibold'}>
+                                        {lockedByMain ? 'Khóa theo ngành chính' : p.academicStatus || 'Đang học'}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
                           )}
                           <div className="space-y-1">

@@ -5,11 +5,34 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/**/*.ts": {
+    "api/router.ts": {
       "maxDuration": 30
     }
   },
   "rewrites": [
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    {
+      "source": "/api/auth/:path*",
+      "destination": "/api/router?path=auth/:path*"
+    },
+    {
+      "source": "/api/data/:path*",
+      "destination": "/api/router?path=data/:path*"
+    },
+    {
+      "source": "/api/data",
+      "destination": "/api/router?path=data"
+    },
+    {
+      "source": "/api/admin/:path*",
+      "destination": "/api/router?path=admin/:path*"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/router?path=health"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
   ]
 }

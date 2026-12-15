@@ -8,7 +8,7 @@ import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import forgotPasswordHandler from './api/auth/forgot-password.ts';
+import apiRouter from './api/router.ts';
 import { createServer as createViteServer } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -68,8 +68,10 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Dung chung handler voi Vercel Serverless Function (api/auth/forgot-password.ts)
-  app.post('/api/auth/forgot-password', express.json({ limit: '100kb' }), forgotPasswordHandler);
+  // API eHPUni (đăng nhập, dữ liệu, mật khẩu) - dùng chung file với Vercel (api/router.ts)
+  app.all(/^\/api\/(auth|data|admin|health)(\/|$)/, express.json({ limit: '5mb' }), (req, res) => {
+    void apiRouter(req, res);
+  });
 
   // Forward remaining Face Server API & upload routes to Python FastAPI backend
   app.use('/api', proxyToFaceServer);

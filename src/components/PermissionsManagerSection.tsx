@@ -102,7 +102,7 @@ export default function PermissionsManagerSection({
     setPhone(acc.phone || '');
     setRoleTitle(acc.roleTitle);
     setDepartmentScope(acc.departmentScope || 'ALL');
-    setPassword(acc.password || '123456');
+    setPassword(''); // Mật khẩu không được gửi về trình duyệt; để trống = giữ nguyên
     setShowPassword(false);
     setPermissions([...acc.permissions]);
     setIsLocked(Boolean(acc.isLocked));
@@ -151,7 +151,7 @@ export default function PermissionsManagerSection({
         phone: phone.trim(),
         roleTitle: roleTitle.trim() || 'Cán bộ đào tạo phụ',
         departmentScope,
-        password: password || editingAccount.password || '123456',
+        password: password.trim(), // trống -> máy chủ giữ nguyên mật khẩu cũ
         permissions,
         isLocked,
       };
@@ -567,9 +567,10 @@ export default function PermissionsManagerSection({
                     <div className="relative flex-1">
                       <input
                         type={showPassword ? 'text' : 'password'}
-                        required
+                        required={!editingAccount}
                         disabled={isViewOnly}
                         value={password}
+                        placeholder={editingAccount ? 'Để trống nếu giữ nguyên mật khẩu hiện tại' : ''}
                         onChange={(e) => setPassword(e.target.value)}
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-3 pr-9 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
@@ -586,7 +587,7 @@ export default function PermissionsManagerSection({
                         type="button"
                         onClick={() => {
                           setPassword('123456');
-                          triggerAlert('Đã đặt lại mật khẩu', 'Mật khẩu đã được đặt lại về "123456".');
+                          triggerAlert('Đặt lại mật khẩu', 'Mật khẩu sẽ được đặt về "123456" sau khi bạn bấm Lưu.');
                         }}
                         className="px-3 py-2 border border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-600 hover:text-white rounded-xl font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
                       >

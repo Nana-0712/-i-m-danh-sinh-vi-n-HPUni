@@ -6,13 +6,7 @@
 import React, { useState } from 'react';
 import { LogIn, ShieldAlert, Sparkles, User, Key, Check, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { Student, Teacher, UserRole, SubAdminAccount, Department } from '../types.ts';
-import { computeStudentLockState, computeTeacherLockState } from '../lib/accountLock.ts';
-import {
-  resolveRecoveryEmail,
-  isValidEmailFormat,
-  isSchoolEmail,
-  resolveTeacherUsername,
-} from '../lib/emailUtils.ts';
+import { forgotPasswordRequest, loginRequest } from '../lib/serverApi.ts';
 
 interface LoginScreenProps {
   students: Student[];
@@ -20,7 +14,6 @@ interface LoginScreenProps {
   departments?: Department[];
   subAdmins?: SubAdminAccount[];
   onLoginSuccess: (role: UserRole, id: string) => void;
-  onEnsureFirebaseAuth?: () => void;
 }
 
 export default function LoginScreen({
@@ -29,7 +22,6 @@ export default function LoginScreen({
   departments = [],
   subAdmins = [],
   onLoginSuccess,
-  onEnsureFirebaseAuth,
 }: LoginScreenProps) {
   const [role, setRole] = useState<UserRole>('STUDENT');
   const [username, setUsername] = useState(''); 
@@ -57,71 +49,16 @@ export default function LoginScreen({
       return;
     }
 
-    const foundAccount =
-      forgotRole === 'STUDENT'
-        ? students.find(s => s.id.toUpperCase() === cleanForgot.toUpperCase())
-        : teachers.find(
-            t =>
-              resolveTeacherUsername(t, departments).toLowerCase() === cleanForgot.toLowerCase() ||
-              t.id.toUpperCase() === cleanForgot.toUpperCase()
-          );
-
-    if (!foundAccount) {
-      setForgotError(
-        forgotRole === 'STUDENT'
-          ? 'Không tìm thấy tài khoản sinh viên này trong cơ sở dữ liệu!'
-          : 'Không tìm thấy tài khoản giảng viên này trên hệ thống!'
-      );
-      return;
-    }
-
-    const targetEmail = resolveRecoveryEmail(foundAccount);
-    if (!targetEmail || !isValidEmailFormat(targetEmail) || isSchoolEmail(targetEmail)) {
-      setForgotError(
-        'Tài khoản này chưa đăng ký Gmail khôi phục mật khẩu hợp lệ. Vui lòng cập nhật Gmail khôi phục trong hồ sơ cá nhân hoặc liên hệ Phòng đào tạo.'
-      );
-      return;
-    }
-
     setIsSendingForgot(true);
     try {
-      const response = await fetch('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          role: forgotRole,
-          accountId: foundAccount.id,
-          accountName: foundAccount.name,
-          email: targetEmail,
-          recoveredPassword: foundAccount.password || 'password',
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) {
-        if (data.message) {
-          setForgotError(data.message);
-          return;
-        }
-        // Không nhận được JSON từ API gửi mail -> báo rõ mã lỗi để dễ xác định nguyên nhân
-        const status = response.status;
-        let hint = 'Vui lòng thử lại sau.';
-        if (status === 404 || status === 405) {
-          hint = 'Máy chủ chưa có API gửi mail (/api/auth/forgot-password). Kiểm tra thư mục api/ đã được đưa lên GitHub/Vercel chưa.';
-        } else if (status === 504) {
-          hint = 'Máy chủ gửi mail phản hồi quá thời gian (timeout). Xem mục Logs trên Vercel.';
-        } else if (status >= 500) {
-          hint = 'API gửi mail bị lỗi khi chạy. Xem mục Logs của Function trên Vercel (hoặc terminal khi chạy npm run dev).';
-        }
-        setForgotError(`Không thể gửi email khôi phục mật khẩu (mã lỗi HTTP ${status}). ${hint}`);
+      // Máy chủ tự tra cứu tài khoản, Gmail khôi phục và gửi mật khẩu (trình duyệt không thấy mật khẩu)
+      const res = await forgotPasswordRequest(forgotRole, cleanForgot);
+      if (!res.ok) {
+        setForgotError(res.message || 'Không thể gửi email khôi phục mật khẩu lúc này. Vui lòng thử lại sau.');
         return;
       }
-
       setForgotSuccess(
-        `Mật khẩu tài khoản (${foundAccount.id}) đã được gửi về Gmail đã đăng ký: ${data.maskedEmail || targetEmail}. Vui lòng kiểm tra hộp thư đến (hoặc mục Spam/Thư rác) để xem mật khẩu.`
-      );
-    } catch {
-      setForgotError(
-        'Không kết nối được tới máy chủ gửi email. Vui lòng kiểm tra lại kết nối và thử lại.'
+        `Mật khẩu tài khoản (${res.data?.accountId || cleanForgot}) đã được gửi về Gmail đã đăng ký: ${res.data?.maskedEmail || ''}. Vui lòng kiểm tra hộp thư đến (hoặc mục Spam/Thư rác) để xem mật khẩu.`
       );
     } finally {
       setIsSendingForgot(false);
@@ -141,7 +78,9 @@ export default function LoginScreen({
     setErrorMsg('');
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
@@ -155,95 +94,22 @@ export default function LoginScreen({
       return;
     }
 
-    if (role === 'STUDENT') {
-      const foundStudent = students.find(s => s.id.toLowerCase() === username.trim().toLowerCase());
-      if (!foundStudent) {
-        setErrorMsg('Không tìm thấy mã sinh viên này trong cơ sở dữ liệu.');
+    setIsLoggingIn(true);
+    try {
+      // Kiểm tra tài khoản & mật khẩu trên máy chủ
+      const res = await loginRequest(role, username.trim(), password);
+      if (!res.ok || !res.data) {
+        setErrorMsg(res.message || 'Đăng nhập thất bại. Vui lòng thử lại.');
         return;
       }
-      const studentLock = computeStudentLockState(foundStudent);
-      if (studentLock.isLocked) {
-        setErrorMsg(
-          studentLock.statusAutoLocked && !studentLock.lockedManually
-            ? `Tài khoản sinh viên đang bị KHÓA do trạng thái hồ sơ "${studentLock.academicStatus}". Vui lòng liên hệ Phòng đào tạo!`
-            : 'Tài khoản sinh viên này hiện tại đang bị KHÓA. Vui lòng liên hệ Phòng đào tạo để làm việc!'
-        );
-        return;
-      }
-      if (password !== (foundStudent.password || 'password')) {
-        setErrorMsg('Mật khẩu sinh viên chưa chính xác.');
-        return;
-      }
-      setSuccessMsg(`Xin chào sinh viên: ${foundStudent.name}!`);
+      const label = role === 'STUDENT' ? 'sinh viên' : role === 'LECTURER' ? 'giảng viên' : 'cán bộ';
+      setSuccessMsg(`Xin chào ${label}: ${res.data.displayName || res.data.id}!`);
+      const { role: loggedRole, id } = res.data;
       setTimeout(() => {
-        onLoginSuccess('STUDENT', foundStudent.id);
-      }, 700);
-
-    } else if (role === 'LECTURER') {
-      const cleanLecturerUser = username.trim().toLowerCase();
-      const foundTeacher = teachers.find(
-        t => resolveTeacherUsername(t, departments).toLowerCase() === cleanLecturerUser
-      );
-      if (!foundTeacher) {
-        const matchedById = teachers.find(t => t.id.toLowerCase() === cleanLecturerUser);
-        setErrorMsg(
-          matchedById
-            ? `Vui lòng đăng nhập bằng tên đăng nhập giảng viên (${resolveTeacherUsername(matchedById, departments)}) thay cho mã giảng viên.`
-            : 'Không tìm thấy tên đăng nhập giảng viên này trong hệ thống.'
-        );
-        return;
-      }
-      const teacherLock = computeTeacherLockState(foundTeacher);
-      if (teacherLock.isLocked) {
-        setErrorMsg(
-          teacherLock.statusAutoLocked && !teacherLock.lockedManually
-            ? `Tài khoản giảng viên đang bị KHÓA do trạng thái công tác "${teacherLock.workStatus}". Vui lòng liên hệ Phòng đào tạo!`
-            : 'Tài khoản giảng viên này hiện tại đang bị KHÓA. Vui lòng liên hệ ban lãnh đạo Khoa hoặc Phòng đào tạo!'
-        );
-        return;
-      }
-      if (password !== (foundTeacher.password || 'password')) {
-        setErrorMsg('Mật khẩu giảng viên chưa chính xác.');
-        return;
-      }
-      setSuccessMsg(`Xin chào giảng viên: ${foundTeacher.name}!`);
-      setTimeout(() => {
-        onLoginSuccess('LECTURER', foundTeacher.id);
-      }, 700);
-
-    } else {
-      // OFFICER Root Admin or Sub-Admin check
-      const cleanUser = username.trim();
-      if (cleanUser === 'admin' && password === '123456') {
-        onEnsureFirebaseAuth?.();
-        setSuccessMsg('Đăng nhập thành công với quyền Quản trị viên đào tạo!');
-        setTimeout(() => {
-          onLoginSuccess('OFFICER', 'ADMIN_CB01');
-        }, 700);
-        return;
-      }
-
-      const foundSubAdmin = subAdmins.find(
-        (sa) => sa.username.toLowerCase() === cleanUser.toLowerCase()
-      );
-      if (foundSubAdmin) {
-        if (foundSubAdmin.isLocked) {
-          setErrorMsg('Tài khoản quản trị viên phụ này hiện đang bị KHÓA. Vui lòng liên hệ Quản trị viên cấp cao!');
-          return;
-        }
-        if (password !== foundSubAdmin.password) {
-          setErrorMsg('Mật khẩu quản trị viên phụ chưa chính xác.');
-          return;
-        }
-        onEnsureFirebaseAuth?.();
-        setSuccessMsg(`Đăng nhập thành công: ${foundSubAdmin.fullName} (${foundSubAdmin.roleTitle})!`);
-        setTimeout(() => {
-          onLoginSuccess('OFFICER', foundSubAdmin.id);
-        }, 700);
-        return;
-      }
-
-      setErrorMsg('Tài khoản cán bộ hoặc mật khẩu quản trị viên không hợp lệ.');
+        onLoginSuccess(loggedRole, id);
+      }, 500);
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
@@ -332,10 +198,10 @@ export default function LoginScreen({
             <div className="space-y-1">
               <label htmlFor="username" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                 {role === 'STUDENT'
-                  ? 'Mã sinh viên'
+                  ? 'Mã số sinh viên (12 chữ số)'
                   : role === 'LECTURER'
-                  ? 'Tên đăng nhập giảng viên'
-                  : 'Tên đăng nhập cán bộ (QTV)'}
+                  ? 'Tên đăng nhập giảng viên (họ tên_khoa)'
+                  : 'Mã số cán bộ (QTV)'}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -353,10 +219,10 @@ export default function LoginScreen({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={
                     role === 'STUDENT'
-                      ? 'Nhập mã sinh viên'
+                      ? 'VD: 202600000001'
                       : role === 'LECTURER'
-                      ? 'Nhập tên đăng nhập'
-                      : 'Nhập tên đăng nhập'
+                      ? 'VD: nguyenkhanhlinh_cntt'
+                      : 'Ví dụ: admin'
                   }
                   className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-250 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
                 />
@@ -417,9 +283,10 @@ export default function LoginScreen({
 
           <button
             type="submit"
-            className="w-full relative flex justify-center py-2.5 px-4 rounded-xl text-xs font-black text-white bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all shadow-md cursor-pointer active:scale-95 uppercase tracking-wider font-sans mt-2"
+            disabled={isLoggingIn}
+            className="w-full relative flex justify-center py-2.5 px-4 rounded-xl text-xs font-black text-white bg-gradient-to-r from-blue-600 to-indigo-700 hover:from-blue-700 hover:to-indigo-800 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all shadow-md cursor-pointer active:scale-95 uppercase tracking-wider font-sans mt-2 disabled:opacity-60 disabled:cursor-wait"
           >
-            Đăng nhập hệ thống
+            {isLoggingIn ? 'Đang kiểm tra...' : 'Đăng nhập hệ thống'}
           </button>
         </form>
 
@@ -487,8 +354,8 @@ export default function LoginScreen({
                       required
                       placeholder={
                         forgotRole === 'STUDENT'
-                          ? ''
-                          : ''
+                          ? 'VD: 202600000001'
+                          : 'VD: nguyenkhanhlinh_cntt hoặc 1001'
                       }
                       value={forgotUsername}
                       onChange={(e) => setForgotUsername(e.target.value)}

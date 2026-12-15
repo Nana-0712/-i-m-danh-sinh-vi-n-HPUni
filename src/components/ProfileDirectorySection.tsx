@@ -18,6 +18,10 @@ import {
   StudentAcademicStatus,
   TeacherWorkStatus,
 } from '../types.ts';
+import { getStudentPrograms } from '../lib/studentPrograms.ts';
+import { adminResetPasswordRequest } from '../lib/serverApi.ts';
+import StudentProgramsEditor, { validatePrograms, cleanExtraPrograms } from './StudentProgramsEditor.tsx';
+import type { StudentProgram } from '../types.ts';
 import { extractCohort } from '../data.ts';
 import {
   STUDENT_ACADEMIC_STATUSES,
@@ -114,6 +118,7 @@ export default function ProfileDirectorySection({
   const [newSStatus, setNewSStatus] = useState<StudentAcademicStatus>('Đang học');
   const [newSStatusReason, setNewSStatusReason] = useState('');
   const [newSPassword, setNewSPassword] = useState('password');
+  const [newSExtraPrograms, setNewSExtraPrograms] = useState<StudentProgram[]>([]);
 
   // Teacher Create Form
   const [newTId, setNewTId] = useState('');
@@ -155,6 +160,7 @@ export default function ProfileDirectorySection({
   const [dSStatusReason, setDSStatusReason] = useState('');
   const [dSPassword, setDSPassword] = useState('password');
   const [dSLockedManually, setDSLockedManually] = useState(false);
+  const [dSExtraPrograms, setDSExtraPrograms] = useState<StudentProgram[]>([]);
 
   // Detail Modal Editable Fields (Teacher)
   const [dTId, setDTId] = useState('');
@@ -244,8 +250,8 @@ export default function ProfileDirectorySection({
       setNewSDept(firstDept);
       setNewSMajor('');
       setNewSCohort('');
-      const matchingCls = firstDept ? adminClasses.find((c) => c.department === firstDept) : undefined;
-      setNewSClassId(matchingCls?.id || '');
+      setNewSClassId('');
+      setNewSExtraPrograms([]);
       setNewSDob('2003-01-01');
       setNewSStatus('Đang học');
       setNewSStatusReason('');
@@ -286,8 +292,13 @@ export default function ProfileDirectorySection({
       );
       return;
     }
-    if (!newSDept.trim()) {
-      triggerAlert('Thiếu thông tin Khoa', 'Vui lòng chọn Khoa đào tạo cho sinh viên (tạo Khoa trước nếu chưa có).');
+    const newProgramsError = validatePrograms(
+      { department: newSDept, major: newSMajor },
+      newSExtraPrograms,
+      getMajorsForDept
+    );
+    if (newProgramsError) {
+      triggerAlert('Thiếu thông tin chương trình đào tạo', newProgramsError);
       return;
     }
     const dupStudent = students.some((s) => s.id.trim().toUpperCase() === cleanId);
@@ -327,14 +338,19 @@ export default function ProfileDirectorySection({
 
     const needsReason =
       newSStatus === 'Bảo lưu' || newSStatus === 'Tạm nghỉ' || newSStatus === 'Thôi học';
-    const autoLocked = isStudentStatusAutoLocked(newSStatus);
+    const cleanedNewExtras = cleanExtraPrograms(newSExtraPrograms, getMajorsForDept);
+    const autoLocked = computeStudentLockState({
+      academicStatus: newSStatus,
+      extraPrograms: cleanedNewExtras,
+      lockedManually: false,
+    }).statusAutoLocked;
     const created: Student = {
       id: cleanId,
       name: cleanName,
       email: cleanSchoolEmail,
       recoveryEmail: cleanRecoveryEmail || undefined,
-      classId: newSClassId.trim(),
-      cohort: extractCohort(newSClassId, newSCohort) || newSCohort.trim().toUpperCase(),
+      classId: '', // Lớp hành chính chỉ được gán trong mục Quản lý Lớp
+      cohort: newSCohort.trim().toUpperCase(),
       dob: newSDob,
       phone: newSPhone.trim(),
       address: newSAddress.trim(),
@@ -346,6 +362,7 @@ export default function ProfileDirectorySection({
       password: newSPassword || 'password',
       academicStatus: newSStatus,
       academicStatusReason: needsReason && newSStatusReason.trim() ? newSStatusReason.trim() : undefined,
+      extraPrograms: cleanedNewExtras.length > 0 ? cleanedNewExtras : undefined,
       lockedManually: false,
       isLocked: autoLocked,
       needsPasswordReset: true,
@@ -474,6 +491,7 @@ export default function ProfileDirectorySection({
     setDSDept(st.department || '');
     setDSMajor(st.major || '');
     setDSClassId(st.classId || '');
+    setDSExtraPrograms((st.extraPrograms || []).map((p) => ({ ...p })));
     setDSCohort(extractCohort(st.classId, st.cohort));
     setDSAvatarUrl(st.avatarUrl || '');
     setDSStatus(lockInfo.academicStatus);
@@ -535,6 +553,11 @@ export default function ProfileDirectorySection({
       return;
     }
 
+    const editProgramsError = validatePrograms({ department: dSDept, major: dSMajor }, dSExtraPrograms, getMajorsForDept);
+    if (editProgramsError) {
+      triggerAlert('Thiếu thông tin chương trình đào tạo', editProgramsError);
+      return;
+    }
     const deptMajors = getMajorsForDept(dSDept.trim());
     if (deptMajors.length > 0 && !dSMajor.trim()) {
       triggerAlert(
@@ -568,7 +591,12 @@ export default function ProfileDirectorySection({
 
     const needsReason =
       dSStatus === 'Bảo lưu' || dSStatus === 'Tạm nghỉ' || dSStatus === 'Thôi học';
-    const statusAutoLocked = isStudentStatusAutoLocked(dSStatus);
+    const cleanedEditExtras = cleanExtraPrograms(dSExtraPrograms, getMajorsForDept);
+    const statusAutoLocked = computeStudentLockState({
+      academicStatus: dSStatus,
+      extraPrograms: cleanedEditExtras,
+      lockedManually: dSLockedManually,
+    }).statusAutoLocked;
     const effectiveIsLocked = dSLockedManually || statusAutoLocked;
     const preservedClassId = detailStudent.classId || '';
     const resolvedCohort =
@@ -590,6 +618,7 @@ export default function ProfileDirectorySection({
       avatarUrl: normalizedAvatar || undefined,
       academicStatus: dSStatus,
       academicStatusReason: needsReason && dSStatusReason.trim() ? dSStatusReason.trim() : undefined,
+      extraPrograms: cleanedEditExtras.length > 0 ? cleanedEditExtras : undefined,
       password: dSPassword || 'password',
       lockedManually: dSLockedManually,
       isLocked: effectiveIsLocked,
@@ -636,6 +665,17 @@ export default function ProfileDirectorySection({
     }
     if ((detailStudent.password || 'password') !== (updated.password || 'password')) {
       changes.push('Mật khẩu tài khoản: Đã cập nhật mật khẩu mới');
+    }
+    {
+      const describe = (list?: StudentProgram[]) =>
+        (list || [])
+          .map((p, i) => `CT${i + 2}: ${p.department}${p.major ? ' - ' + p.major : ''} (${p.academicStatus || 'Đang học'})`)
+          .join('; ');
+      const before = describe(detailStudent.extraPrograms);
+      const after = describe(updated.extraPrograms);
+      if (before !== after) {
+        changes.push(`Chương trình học thêm: ${before || 'Không có'} → ${after || 'Không có'}`);
+      }
     }
     if ((detailStudent.address || '').trim() !== (updated.address || '')) {
       changes.push(`Địa chỉ: ${detailStudent.address || 'Trống'} → ${updated.address || 'Trống'}`);
@@ -829,19 +869,25 @@ export default function ProfileDirectorySection({
   // Filtered Lists
   const filteredStudents = students.filter((st) => {
     const lockInfo = computeStudentLockState(st);
-    const stCohort = extractCohort(st.classId, st.cohort);
+    // Xét tất cả chương trình đào tạo (ngành chính + chương trình 2, 3...)
+    const programs = getStudentPrograms(st);
     const q = searchQuery.trim().toLowerCase();
     const matchSearch =
       !q ||
       st.id.toLowerCase().includes(q) ||
       st.name.toLowerCase().includes(q) ||
-      (st.classId || '').toLowerCase().includes(q) ||
-      (st.department || '').toLowerCase().includes(q) ||
-      (st.major || '').toLowerCase().includes(q);
-    const matchDept = deptFilter === 'ALL' || st.department === deptFilter;
-    const matchMajor = majorFilter === 'ALL' || (st.major || '') === majorFilter;
-    const matchCohort = cohortFilter === 'ALL' || stCohort === cohortFilter;
-    const matchClass = classFilter === 'ALL' || (st.classId || '') === classFilter;
+      programs.some(
+        (p) =>
+          (p.classId || '').toLowerCase().includes(q) ||
+          (p.department || '').toLowerCase().includes(q) ||
+          (p.major || '').toLowerCase().includes(q)
+      );
+    const matchDept = deptFilter === 'ALL' || programs.some((p) => p.department === deptFilter);
+    const matchMajor = majorFilter === 'ALL' || programs.some((p) => (p.major || '') === majorFilter);
+    const matchCohort =
+      cohortFilter === 'ALL' ||
+      programs.some((p) => (p.isPrimary ? extractCohort(p.classId, p.cohort) : p.cohort || '') === cohortFilter);
+    const matchClass = classFilter === 'ALL' || programs.some((p) => (p.classId || '') === classFilter);
     const matchStatus = statusFilter === 'ALL' || lockInfo.academicStatus === statusFilter;
     const matchLock =
       lockFilter === 'ALL' ||
@@ -885,8 +931,12 @@ export default function ProfileDirectorySection({
   const getTeacherAdvisorClasses = (teacherId: string) =>
     adminClasses.filter((ac) => ac.advisorTeacherId === teacherId);
 
-  const detailStudentLockEffective =
-    dSLockedManually || isStudentStatusAutoLocked(dSStatus);
+  const dSStatusAutoLocked = computeStudentLockState({
+    academicStatus: dSStatus,
+    extraPrograms: dSExtraPrograms,
+    lockedManually: dSLockedManually,
+  }).statusAutoLocked;
+  const detailStudentLockEffective = dSLockedManually || dSStatusAutoLocked;
   const detailTeacherLockEffective =
     dTLockedManually || isTeacherStatusAutoLocked(dTStatus);
 
@@ -923,7 +973,7 @@ export default function ProfileDirectorySection({
             name: st.name,
             dob: st.dob || '—',
             cohort: extractCohort(st.classId, st.cohort) || '—',
-            classId: st.classId || 'Chưa xếp lớp',
+            classId: st.classId || 'Chưa phân lớp',
             department: st.department || '—',
             major: st.major || '—',
             email: resolveSchoolEmail(st) || '—',
@@ -1211,7 +1261,12 @@ export default function ProfileDirectorySection({
                       <td className="px-4 py-3.5 align-middle text-center font-mono font-bold text-slate-900 whitespace-nowrap">{st.id}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-bold text-slate-900">{st.name}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-medium text-slate-700 whitespace-nowrap">
-                        {st.classId || <span className="text-slate-400">Chưa xếp lớp</span>}
+                        {st.classId || <span className="text-slate-400">Chưa phân lớp</span>}
+                        {(st.extraPrograms || []).length > 0 && (
+                          <div className="text-[10px] font-bold text-indigo-600 mt-0.5">
+                            +{(st.extraPrograms || []).length} chương trình học thêm
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-middle text-center text-slate-600">
                         <div>{st.department || '—'}</div>
@@ -1631,80 +1686,28 @@ export default function ProfileDirectorySection({
                   />
                 </div>
 
-                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.6fr)] gap-4 items-start">
-                  <div className="space-y-2">
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-600 block">Khoa đào tạo</label>
-                      <select
-                        disabled={isViewOnly}
-                        value={dSDept}
-                        onChange={(e) => {
-                          const nextDept = e.target.value;
-                          setDSDept(nextDept);
-                          const nextMajors = getMajorsForDept(nextDept);
-                          if (!nextMajors.includes(dSMajor)) {
-                            setDSMajor('');
-                          }
-                        }}
-                        className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      >
-                        <option value="">-- Chọn Khoa --</option>
-                        {dSDept && !deptNames.includes(dSDept) && (
-                          <option value={dSDept}>{dSDept}</option>
-                        )}
-                        {deptNames.map((d) => (
-                          <option key={d} value={d}>
-                            {d}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    {getMajorsForDept(dSDept).length > 0 && (
-                      <div className="space-y-1">
-                        <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
-                        <select
-                          disabled={isViewOnly}
-                          value={dSMajor}
-                          onChange={(e) => setDSMajor(e.target.value)}
-                          className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        >
-                          <option value="">-- Chọn chuyên ngành --</option>
-                          {dSMajor && !getMajorsForDept(dSDept).includes(dSMajor) && (
-                            <option value={dSMajor}>{dSMajor}</option>
-                          )}
-                          {getMajorsForDept(dSDept).map((m) => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Khóa</label>
-                    <input
-                      type="text"
-                      disabled={isViewOnly}
-                      value={dSCohort}
-                      onChange={(e) => setDSCohort(e.target.value.toUpperCase())}
-                      placeholder="K21"
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono uppercase disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">
-                      Lớp hành chính (Chỉ xem)
-                    </label>
-                    <input
-                      type="text"
-                      disabled
-                      readOnly
-                      value={dSClassId || 'Chưa xếp lớp'}
-                      className="w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-slate-600 cursor-not-allowed"
-                    />
-                  </div>
-                </div>
+                <StudentProgramsEditor
+                  disabled={isViewOnly}
+                  primary={{
+                    department: dSDept,
+                    major: dSMajor,
+                    cohort: dSCohort,
+                    classId: dSClassId,
+                    status: dSStatus,
+                    statusReason: dSStatusReason,
+                  }}
+                  onPrimaryChange={(patch) => {
+                    if (patch.department !== undefined) setDSDept(patch.department);
+                    if (patch.major !== undefined) setDSMajor(patch.major);
+                    if (patch.cohort !== undefined) setDSCohort(patch.cohort);
+                    if (patch.status !== undefined) setDSStatus(patch.status);
+                    if (patch.statusReason !== undefined) setDSStatusReason(patch.statusReason);
+                  }}
+                  extras={dSExtraPrograms}
+                  onExtrasChange={setDSExtraPrograms}
+                  deptNames={deptNames}
+                  getMajorsForDept={getMajorsForDept}
+                />
 
                 <div className="space-y-1">
                   <label className="font-semibold text-slate-600 block">Tên đăng nhập (= Mã sinh viên)</label>
@@ -1737,18 +1740,20 @@ export default function ProfileDirectorySection({
                           triggerConfirm(
                             'Khôi phục mật khẩu ban đầu',
                             `Bạn có chắc chắn muốn khôi phục mật khẩu ban đầu cho tài khoản ${accountLabel} (sinh viên ${target.name})? Người dùng sẽ phải đặt mật khẩu mới ở lần đăng nhập tiếp theo.`,
-                            () => {
-                              setDSPassword('password');
-                              const resetStudent: Student = {
-                                ...target,
-                                password: 'password',
-                                needsPasswordReset: true,
-                              };
+                            async () => {
+                              // Đặt lại trên máy chủ (trình duyệt không lưu/thấy mật khẩu)
+                              const res = await adminResetPasswordRequest('students', target.id);
+                              if (!res.ok) {
+                                triggerAlert('Không đặt lại được mật khẩu', res.message || 'Vui lòng thử lại sau.');
+                                return;
+                              }
+                              const newPassword = res.data?.password || 'password';
+                              const resetStudent: Student = { ...target, needsPasswordReset: true };
                               setDetailStudent(resetStudent);
-                              onUpdateStudent(resetStudent, target.id);
+                              setDSPassword('');
                               triggerAlert(
                                 'Đã đặt lại mật khẩu',
-                                `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${accountLabel} (sinh viên ${target.name}). Mật khẩu: password`
+                                `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${accountLabel} (sinh viên ${target.name}). Mật khẩu: ${newPassword}`
                               );
                             }
                           );
@@ -1775,43 +1780,6 @@ export default function ProfileDirectorySection({
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="font-semibold text-slate-600 block">Trạng thái học tập</label>
-                  <select
-                    disabled={isViewOnly}
-                    value={dSStatus}
-                    onChange={(e) => {
-                      const next = e.target.value as StudentAcademicStatus;
-                      setDSStatus(next);
-                      if (next !== 'Bảo lưu' && next !== 'Tạm nghỉ' && next !== 'Thôi học') {
-                        setDSStatusReason('');
-                      }
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-semibold disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {STUDENT_ACADEMIC_STATUSES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {(dSStatus === 'Bảo lưu' || dSStatus === 'Tạm nghỉ' || dSStatus === 'Thôi học') && (
-                  <div className="space-y-1 sm:col-span-2">
-                    <label className="font-semibold text-slate-600 block">
-                      Lý do {dSStatus.toLowerCase()} (nếu có)
-                    </label>
-                    <input
-                      type="text"
-                      disabled={isViewOnly}
-                      value={dSStatusReason}
-                      onChange={(e) => setDSStatusReason(e.target.value)}
-                      placeholder="Nhập lý do (không bắt buộc)..."
-                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Dual-Flag Lock Control Panel */}
@@ -1848,15 +1816,15 @@ export default function ProfileDirectorySection({
                         • Trạng thái hồ sơ ({dSStatus}):{' '}
                         <strong
                           className={
-                            isStudentStatusAutoLocked(dSStatus) ? 'text-red-700' : 'text-emerald-700'
+                            dSStatusAutoLocked ? 'text-red-700' : 'text-emerald-700'
                           }
                         >
-                          {isStudentStatusAutoLocked(dSStatus)
+                          {dSStatusAutoLocked
                             ? 'Tự động khóa tài khoản'
                             : 'Cho phép đăng nhập'}
                         </strong>
                       </div>
-                      {dSLockedManually && !isStudentStatusAutoLocked(dSStatus) && (
+                      {dSLockedManually && !dSStatusAutoLocked && (
                         <div className="text-amber-700 font-semibold">
                           Lưu ý: Tài khoản vẫn bị khóa do cờ khóa tay đang bật.
                         </div>
@@ -2254,18 +2222,20 @@ export default function ProfileDirectorySection({
                           triggerConfirm(
                             'Khôi phục mật khẩu ban đầu',
                             `Bạn có chắc chắn muốn khôi phục mật khẩu ban đầu cho tài khoản ${accountLabel} (giảng viên ${target.name})? Người dùng sẽ phải đặt mật khẩu mới ở lần đăng nhập tiếp theo.`,
-                            () => {
-                              setTDetailPassword('password');
-                              const resetTeacher: Teacher = {
-                                ...target,
-                                password: 'password',
-                                needsPasswordReset: true,
-                              };
+                            async () => {
+                              // Đặt lại trên máy chủ (trình duyệt không lưu/thấy mật khẩu)
+                              const res = await adminResetPasswordRequest('teachers', target.id);
+                              if (!res.ok) {
+                                triggerAlert('Không đặt lại được mật khẩu', res.message || 'Vui lòng thử lại sau.');
+                                return;
+                              }
+                              const newPassword = res.data?.password || 'password';
+                              const resetTeacher: Teacher = { ...target, needsPasswordReset: true };
                               setDetailTeacher(resetTeacher);
-                              onUpdateTeacher(resetTeacher, target.id);
+                              setTDetailPassword('');
                               triggerAlert(
                                 'Đã đặt lại mật khẩu',
-                                `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${accountLabel} (giảng viên ${target.name}). Mật khẩu: password`
+                                `Đã khôi phục về mật khẩu ban đầu cho tài khoản ${accountLabel} (giảng viên ${target.name}). Mật khẩu: ${newPassword}`
                               );
                             }
                           );
@@ -2581,74 +2551,28 @@ export default function ProfileDirectorySection({
                     />
                   </div>
 
-                  <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.6fr)] gap-4 items-start">
-                    <div className="space-y-2">
-                      <div className="space-y-1">
-                        <label className="font-semibold text-slate-600 block">Khoa đào tạo</label>
-                        <select
-                          required
-                          value={newSDept}
-                          onChange={(e) => {
-                            setNewSDept(e.target.value);
-                            setNewSMajor('');
-                          }}
-                          className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        >
-                          <option value="">-- Chọn Khoa --</option>
-                          {deptNames.map((d) => (
-                            <option key={d} value={d}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
-                        {deptNames.length === 0 && (
-                          <p className="text-[11px] text-amber-700 font-medium">
-                            Chưa có Khoa nào. Vui lòng tạo Khoa trong mục Quản lý Khoa trước.
-                          </p>
-                        )}
-                      </div>
-                      {getMajorsForDept(newSDept).length > 0 && (
-                        <div className="space-y-1">
-                          <label className="font-semibold text-slate-600 block">Chuyên ngành</label>
-                          <select
-                            required
-                            value={newSMajor}
-                            onChange={(e) => setNewSMajor(e.target.value)}
-                            className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          >
-                            <option value="">-- Chọn chuyên ngành --</option>
-                            {getMajorsForDept(newSDept).map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-600 block">Khóa</label>
-                      <input
-                        type="text"
-                        value={newSCohort}
-                        onChange={(e) => setNewSCohort(e.target.value.toUpperCase())}
-                        className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono uppercase focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="font-semibold text-slate-600 block">Lớp hành chính</label>
-                      <input
-                        type="text"
-                        value={newSClassId}
-                        onChange={(e) => {
-                          setNewSClassId(e.target.value);
-                          const autoC = extractCohort(e.target.value);
-                          if (autoC) setNewSCohort(autoC);
-                        }}
-                        className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                  </div>
+                  <StudentProgramsEditor
+                    disabled={false}
+                    primary={{
+                      department: newSDept,
+                      major: newSMajor,
+                      cohort: newSCohort,
+                      classId: '',
+                      status: newSStatus,
+                      statusReason: newSStatusReason,
+                    }}
+                    onPrimaryChange={(patch) => {
+                      if (patch.department !== undefined) setNewSDept(patch.department);
+                      if (patch.major !== undefined) setNewSMajor(patch.major);
+                      if (patch.cohort !== undefined) setNewSCohort(patch.cohort);
+                      if (patch.status !== undefined) setNewSStatus(patch.status);
+                      if (patch.statusReason !== undefined) setNewSStatusReason(patch.statusReason);
+                    }}
+                    extras={newSExtraPrograms}
+                    onExtrasChange={setNewSExtraPrograms}
+                    deptNames={deptNames}
+                    getMajorsForDept={getMajorsForDept}
+                  />
 
                   <div className="space-y-1">
                     <label className="font-semibold text-slate-600 block">Tên đăng nhập (= Mã sinh viên)</label>
@@ -2694,41 +2618,6 @@ export default function ProfileDirectorySection({
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="font-semibold text-slate-600 block">Trạng thái học tập</label>
-                    <select
-                      value={newSStatus}
-                      onChange={(e) => {
-                        const next = e.target.value as StudentAcademicStatus;
-                        setNewSStatus(next);
-                        if (next !== 'Bảo lưu' && next !== 'Tạm nghỉ' && next !== 'Thôi học') {
-                          setNewSStatusReason('');
-                        }
-                      }}
-                      className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      {STUDENT_ACADEMIC_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {(newSStatus === 'Bảo lưu' || newSStatus === 'Tạm nghỉ' || newSStatus === 'Thôi học') && (
-                    <div className="space-y-1 sm:col-span-2">
-                      <label className="font-semibold text-slate-600 block">
-                        Lý do {newSStatus.toLowerCase()} (nếu có)
-                      </label>
-                      <input
-                        type="text"
-                        value={newSStatusReason}
-                        onChange={(e) => setNewSStatusReason(e.target.value)}
-                        placeholder="Nhập lý do (không bắt buộc)..."
-                        className="w-full border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    </div>
-                  )}
                 </div>
                 <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                   <button

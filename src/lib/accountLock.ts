@@ -97,9 +97,26 @@ export function isTeacherStatusAutoLocked(status?: TeacherWorkStatus): boolean {
   return TEACHER_AUTO_LOCK_STATUSES.includes(resolved);
 }
 
-export function computeStudentLockState(student: Pick<Student, 'academicStatus' | 'lockedManually' | 'isLocked'>) {
+/**
+ * Một chương trình phụ có bị khóa theo ngành học chính không:
+ * ngành chính bị khóa vì Bảo lưu / Thôi học -> mọi chương trình khác khóa theo.
+ * Riêng ngành chính "Đã tốt nghiệp" thì các chương trình khác vẫn giữ trạng thái riêng.
+ */
+export function isLockedByPrimaryProgram(primaryStatus?: StudentAcademicStatus): boolean {
+  const resolved = primaryStatus || 'Đang học';
+  return isStudentStatusAutoLocked(resolved) && resolved !== 'Đã tốt nghiệp';
+}
+
+export function computeStudentLockState(
+  student: Pick<Student, 'academicStatus' | 'lockedManually' | 'isLocked'> & Partial<Pick<Student, 'extraPrograms'>>
+) {
   const status: StudentAcademicStatus = student.academicStatus || 'Đang học';
-  const statusAutoLocked = isStudentStatusAutoLocked(status);
+  const hasActiveExtraProgram = (student.extraPrograms || []).some(
+    (p) => !isStudentStatusAutoLocked(p.academicStatus || 'Đang học')
+  );
+  // Ngành chính đã tốt nghiệp nhưng vẫn còn chương trình khác đang học -> tài khoản vẫn hoạt động
+  const statusAutoLocked =
+    isStudentStatusAutoLocked(status) && !(status === 'Đã tốt nghiệp' && hasActiveExtraProgram);
   const lockedManually =
     student.lockedManually !== undefined
       ? Boolean(student.lockedManually)

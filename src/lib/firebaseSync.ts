@@ -200,6 +200,17 @@ function serializeStudent(item: Student, uid: string) {
     streetDetail: clampOptionalStr(item.streetDetail, FIELD_LIMITS.streetDetail),
     department: clampStr(item.department, FIELD_LIMITS.shortName),
     major: clampOptionalStr(item.major, FIELD_LIMITS.shortName),
+    extraPrograms: Array.isArray(item.extraPrograms)
+      ? item.extraPrograms.slice(0, 10).map((p) => ({
+          id: clampStr(p.id, FIELD_LIMITS.id),
+          department: clampStr(p.department, FIELD_LIMITS.shortName),
+          major: clampOptionalStr(p.major, FIELD_LIMITS.shortName),
+          cohort: clampOptionalStr(p.cohort, FIELD_LIMITS.cohort),
+          classId: clampOptionalStr(p.classId, FIELD_LIMITS.id),
+          academicStatus: clampOptionalStr(p.academicStatus, FIELD_LIMITS.status),
+          academicStatusReason: clampOptionalStr(p.academicStatusReason, 500),
+        }))
+      : undefined,
     avatarUrl: sanitizeImageUrlForFirestore(item.avatarUrl),
     facialTemplateRegistered: Boolean(item.facialTemplateRegistered),
     facialRegisteredAt: clampOptionalStr(item.facialRegisteredAt, FIELD_LIMITS.timestamp),

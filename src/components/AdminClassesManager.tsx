@@ -12,6 +12,14 @@ import { AdminClass, Department, Student, Teacher } from '../types.ts';
 import { extractCohort } from '../data.ts';
 import { computeStudentLockState, formatTeacherNameWithTitle } from '../lib/accountLock.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
+import {
+  assignProgramClass,
+  findProgramInClass,
+  getEffectiveProgramStatus,
+  getStudentPrograms,
+  isStudentInClass,
+  type StudentProgramView,
+} from '../lib/studentPrograms.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 
 interface AdminClassesManagerProps {
@@ -65,6 +73,7 @@ export default function AdminClassesManager({
   const [selectedStudentIdsToAdd, setSelectedStudentIdsToAdd] = useState<string[]>([]);
 
   const [transferStudent, setTransferStudent] = useState<Student | null>(null);
+  const [transferProgramId, setTransferProgramId] = useState<string>('');
   const [targetTransferClassId, setTargetTransferClassId] = useState('');
 
   const deptNames = Array.from(
@@ -206,21 +215,23 @@ export default function AdminClassesManager({
     : null;
 
   const classStudents = selectedClass
-    ? students.filter((s) => normClassKey(s.classId) === normClassKey(selectedClass.id))
+    ? students.filter((s) => isStudentInClass(s, selectedClass.id))
     : [];
 
-  // Students belonging to the class's department who are NOT already in this class
-  const eligibleStudentsToAdd = selectedClass
-    ? students.filter((s) => {
-        const sameDept = s.department === selectedClass.department;
-        const notInClass = normClassKey(s.classId) !== normClassKey(selectedClass.id);
+  // Các chương trình (ngành chính hoặc chương trình 2, 3...) thuộc Khoa của lớp và chưa nằm trong lớp này
+  const eligibleStudentsToAdd: Array<{ st: Student; program: StudentProgramView; key: string }> = selectedClass
+    ? students.flatMap((s) => {
+        if (isStudentInClass(s, selectedClass.id)) return [];
         const q = addStudentSearch.trim().toLowerCase();
         const matchSearch =
           !q ||
           s.id.toLowerCase().includes(q) ||
           s.name.toLowerCase().includes(q) ||
-          (s.classId || '').toLowerCase().includes(q);
-        return sameDept && notInClass && matchSearch;
+          getStudentPrograms(s).some((p) => (p.classId || '').toLowerCase().includes(q));
+        if (!matchSearch) return [];
+        return getStudentPrograms(s)
+          .filter((p) => p.department === selectedClass.department)
+          .map((p) => ({ st: s, program: p, key: `${s.id}::${p.id}` }));
       })
     : [];
 
@@ -230,16 +241,16 @@ export default function AdminClassesManager({
       triggerAlert('Chưa chọn sinh viên', 'Vui lòng chọn ít nhất một sinh viên để thêm vào lớp.');
       return;
     }
-    selectedStudentIdsToAdd.forEach((stId) => {
+    selectedStudentIdsToAdd.forEach((key) => {
+      const [stId, programId] = key.split('::');
       const st = students.find((s) => s.id === stId);
       if (st) {
-        onUpdateStudent({
-          ...st,
-          classId: selectedClass.id,
-          cohort: selectedClass.cohort || extractCohort(selectedClass.id, st.cohort),
-          department: selectedClass.department,
-          major: selectedClass.major || st.major,
-        });
+        onUpdateStudent(
+          assignProgramClass(st, programId, {
+            ...selectedClass,
+            cohort: selectedClass.cohort || extractCohort(selectedClass.id, st.cohort),
+          })
+        );
       }
     });
     triggerAlert(
@@ -260,13 +271,12 @@ export default function AdminClassesManager({
     const targetCls = adminClasses.find((c) => c.id === targetTransferClassId);
     if (!targetCls) return;
 
-    onUpdateStudent({
-      ...transferStudent,
-      classId: targetCls.id,
-      cohort: targetCls.cohort || extractCohort(targetCls.id, transferStudent.cohort),
-      department: targetCls.department,
-      major: targetCls.major || transferStudent.major,
-    });
+    onUpdateStudent(
+      assignProgramClass(transferStudent, transferProgramId, {
+        ...targetCls,
+        cohort: targetCls.cohort || extractCohort(targetCls.id, transferStudent.cohort),
+      })
+    );
 
     triggerAlert(
       'Chuyển lớp thành công',
@@ -286,8 +296,7 @@ export default function AdminClassesManager({
       (cls.major || '') === majorFilter ||
       students.some(
         (s) =>
-          normClassKey(s.classId) === normClassKey(cls.id) &&
-          (s.major || '') === majorFilter
+          (findProgramInClass(s, cls.id)?.major || '') === majorFilter
       );
     const clsCohort = extractCohort(cls.id, cls.cohort);
     const matchCohort = cohortFilter === 'ALL' || clsCohort === cohortFilter;
@@ -323,7 +332,7 @@ export default function AdminClassesManager({
       rows: filteredAdminClasses.map((cls, idx) => {
         const advisor = advisorFor(cls.advisorTeacherId);
         const studentCount = students.filter(
-          (s) => normClassKey(s.classId) === normClassKey(cls.id)
+          (s) => isStudentInClass(s, cls.id)
         ).length;
         return {
           stt: idx + 1,
@@ -363,14 +372,18 @@ export default function AdminClassesManager({
         ],
         rows: classStudents.map((st, idx) => {
           const lockInfo = computeStudentLockState(st);
+          const program = findProgramInClass(st, selectedClass.id);
+          const programStatus = program ? getEffectiveProgramStatus(st, program) : null;
           return {
             stt: idx + 1,
             id: st.id,
             name: st.name,
-            major: st.major || selectedClass.major || '—',
+            major: program?.major || selectedClass.major || '—',
             email: st.email || '—',
             phone: st.phone || '—',
-            academicStatus: lockInfo.academicStatus,
+            academicStatus: programStatus
+              ? `${programStatus.status}${programStatus.lockedByPrimary ? ' (khóa theo ngành chính)' : ''}`
+              : lockInfo.academicStatus,
             accountStatus: lockInfo.isLocked ? 'Đã khóa' : 'Hoạt động',
           };
         }),
@@ -414,14 +427,6 @@ export default function AdminClassesManager({
             >
               <Download className="h-3.5 w-3.5" />
               Xuất file Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => openEditClassModal(selectedClass)}
-              className="px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
-            >
-              <Pencil className="h-3.5 w-3.5" />
-              Sửa thông tin lớp
             </button>
             <button
               type="button"
@@ -502,12 +507,17 @@ export default function AdminClassesManager({
               <tbody className="divide-y divide-slate-100">
                 {classStudents.map((st) => {
                   const lockInfo = computeStudentLockState(st);
+                  const program = findProgramInClass(st, selectedClass.id);
+                  const programStatus = program ? getEffectiveProgramStatus(st, program) : null;
                   return (
                     <tr key={st.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3.5 align-middle text-center font-mono font-bold text-slate-900 whitespace-nowrap">{st.id}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-bold text-slate-900">{st.name}</td>
                       <td className="px-4 py-3.5 align-middle text-center text-slate-600">
-                        {st.major || selectedClass.major || <span className="text-slate-400">—</span>}
+                        {program?.major || selectedClass.major || <span className="text-slate-400">—</span>}
+                        {program && !program.isPrimary && (
+                          <div className="text-[10px] font-bold text-indigo-600 mt-0.5">{program.label}</div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-middle text-center text-slate-600">
                         <div>{st.email || '—'}</div>
@@ -516,15 +526,18 @@ export default function AdminClassesManager({
                       <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
                         <span
                           className={`font-semibold ${
-                            lockInfo.statusAutoLocked
+                            programStatus?.isLocked
                               ? 'text-red-700'
-                              : lockInfo.academicStatus === 'Tạm nghỉ'
+                              : programStatus?.status === 'Tạm nghỉ'
                               ? 'text-amber-700'
                               : 'text-emerald-700'
                           }`}
                         >
-                          {lockInfo.academicStatus}
+                          {programStatus?.status || lockInfo.academicStatus}
                         </span>
+                        {programStatus?.lockedByPrimary && (
+                          <div className="text-[10px] text-red-600 font-semibold">Khóa theo ngành chính</div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
                         <span className={`font-bold ${lockInfo.isLocked ? 'text-red-600' : 'text-emerald-700'}`}>
@@ -545,6 +558,7 @@ export default function AdminClassesManager({
                                 return;
                               }
                               setTransferStudent(st);
+                              setTransferProgramId(program?.id || 'PRIMARY');
                               setTargetTransferClassId(otherClasses[0].id);
                             }}
                             className="px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
@@ -560,10 +574,7 @@ export default function AdminClassesManager({
                                 'Xác nhận gỡ sinh viên khỏi lớp',
                                 `Bạn có chắc chắn muốn gỡ sinh viên ${st.name} (${st.id}) khỏi lớp ${selectedClass.id}?`,
                                 () => {
-                                  onUpdateStudent({
-                                    ...st,
-                                    classId: '',
-                                  });
+                                  onUpdateStudent(assignProgramClass(st, program?.id || 'PRIMARY', null));
                                   triggerAlert(
                                     'Đã gỡ sinh viên khỏi lớp',
                                     `Đã gỡ sinh viên ${st.name} (${st.id}) khỏi lớp ${selectedClass.id}.`
@@ -628,11 +639,12 @@ export default function AdminClassesManager({
               </div>
 
               <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
-                {eligibleStudentsToAdd.map((st) => {
-                  const checked = selectedStudentIdsToAdd.includes(st.id);
+                {eligibleStudentsToAdd.map(({ st, program, key }) => {
+                  const checked = selectedStudentIdsToAdd.includes(key);
+                  const programStatus = getEffectiveProgramStatus(st, program);
                   return (
                     <label
-                      key={st.id}
+                      key={key}
                       className="flex items-center justify-between gap-3 p-3 hover:bg-slate-50 cursor-pointer text-xs"
                     >
                       <div className="flex items-center gap-3 min-w-0">
@@ -641,9 +653,9 @@ export default function AdminClassesManager({
                           checked={checked}
                           onChange={(e) => {
                             if (e.target.checked) {
-                              setSelectedStudentIdsToAdd((prev) => [...prev, st.id]);
+                              setSelectedStudentIdsToAdd((prev) => [...prev, key]);
                             } else {
-                              setSelectedStudentIdsToAdd((prev) => prev.filter((id) => id !== st.id));
+                              setSelectedStudentIdsToAdd((prev) => prev.filter((id) => id !== key));
                             }
                           }}
                           className="h-4 w-4 rounded text-blue-600 cursor-pointer"
@@ -651,9 +663,19 @@ export default function AdminClassesManager({
                         <div className="min-w-0">
                           <div className="font-bold text-slate-900">
                             {st.name} <span className="font-mono text-slate-500">({st.id})</span>
+                            <span
+                              className={`ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                program.isPrimary ? 'bg-blue-50 text-blue-700' : 'bg-indigo-50 text-indigo-700'
+                              }`}
+                            >
+                              {program.label}
+                            </span>
                           </div>
                           <div className="text-[11px] text-slate-500">
-                            Lớp hiện tại: {st.classId || 'Chưa xếp lớp'} · Trạng thái: {st.academicStatus || 'Đang học'}
+                            {program.major ? `Chuyên ngành: ${program.major} · ` : ''}
+                            {program.cohort ? `Khóa: ${program.cohort} · ` : ''}
+                            Lớp hiện tại: {program.classId || 'Chưa phân lớp'} · Trạng thái: {programStatus.status}
+                            {programStatus.lockedByPrimary ? ' (khóa theo ngành chính)' : ''}
                           </div>
                         </div>
                       </div>
@@ -1074,7 +1096,7 @@ export default function AdminClassesManager({
               {filteredAdminClasses.map((cls) => {
                 const advisor = advisorFor(cls.advisorTeacherId);
                 const studentCount = students.filter(
-                  (s) => normClassKey(s.classId) === normClassKey(cls.id)
+                  (s) => isStudentInClass(s, cls.id)
                 ).length;
 
                 return (
