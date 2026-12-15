@@ -131,7 +131,7 @@ export default function LoginScreen({
             TRƯỜNG ĐẠI HỌC HẢI PHÒNG
           </h2>
           <p className="mt-1 text-[11px] text-[#1e3a8a] uppercase tracking-wider font-extrabold font-sans">
-            Hệ thống quản lý đào tạo &amp; Chuyên cần Sinh trắc học
+            Hệ thống quản lý điểm danh sinh viên &amp; Chuyên cần Sinh trắc học
           </p>
         </div>
 
