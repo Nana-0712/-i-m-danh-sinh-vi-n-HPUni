@@ -788,7 +788,7 @@ async function handleAdminResetPassword(db: Db, actor: Actor, body: Doc) {
 // Face ID: lưu đặc trưng 128-D & so khớp (đặc trưng được trích trên trình duyệt)
 // =====================================================================
 const FACE_COLLECTION = 'faceTemplates';
-const FACE_MATCH_DISTANCE = 0.3; // khoảng cách Euclid tối đa để coi là cùng người (tương ứng 70%). Muốn 65% -> 0.35
+const FACE_MATCH_DISTANCE = 0.4; // khoảng cách Euclid tối đa để coi là cùng người (tương ứng 60%). 65% -> 0.35, 70% -> 0.3
 const FACE_OTHER_MARGIN = 0.03; // giống người khác hơn chủ tài khoản quá mức này -> từ chối
 const FACE_DUPLICATE_DISTANCE = 0.42; // chặn đăng ký nếu giống người khác hơn mức này
 
