@@ -26,7 +26,7 @@ function getArgValue(flag: string): string | undefined {
 
 const cliPort = Number(getArgValue('--port'));
 const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
-const HOST = getArgValue('--host') || 'localhost';
+const HOST = getArgValue('--host') || '0.0.0.0';
 const FACE_SERVER_PORT = Number(process.env.FACE_SERVER_PORT || 8787);
 
 function proxyToFaceServer(req: express.Request, res: express.Response) {
@@ -69,7 +69,7 @@ async function startServer() {
   app.set('trust proxy', 1);
 
   // API eHPUni (đăng nhập, dữ liệu, mật khẩu) - dùng chung file với Vercel (api/router.ts)
-  app.all(/^\/api\/(auth|data|admin|health)(\/|$)/, express.json({ limit: '5mb' }), (req, res) => {
+  app.all(/^\/api\/(auth|data|admin|faces|health)(\/|$)/, express.json({ limit: '5mb' }), (req, res) => {
     void apiRouter(req, res);
   });
 

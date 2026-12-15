@@ -18,6 +18,25 @@ import { registerFace, deleteFace as deleteFaceOnServer, resolveFaceImageUrl } f
 import { analyzeUploadedFaceImage, readFileAsDataUrl, FaceImageQualityResult } from '../lib/faceImageQuality.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 
+/** Thu nhỏ ảnh mẫu (để lưu trong hồ sơ, tránh vượt giới hạn 1MB/bản ghi của Firestore). */
+function shrinkDataUrl(dataUrl: string, maxSide = 240, quality = 0.72): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(dataUrl);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 const FACE_ANGLES: { key: FaceAngleKey; label: string; hint: string }[] = [
   { key: 'front', label: 'Ảnh chính diện', hint: 'Nhìn thẳng trực diện vào ống kính' },
   { key: 'left', label: 'Ảnh góc trái', hint: 'Nghiêng nhẹ khuôn mặt sang trái (~15-30°)' },
@@ -369,7 +388,8 @@ export default function FaceIdNotebookSection({
     // 2. Call Python Face Server if reachable; reject if Python returns validation/duplicate error
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4500);
+      // Trình duyệt cần tải mô hình (lần đầu ~12MB) và phân tích 5 ảnh -> cho phép tối đa 90 giây
+      const timeoutId = setTimeout(() => controller.abort(), 90000);
       const serverResp = await Promise.race([
         registerFace({
           studentId: student.id,
@@ -382,10 +402,16 @@ export default function FaceIdNotebookSection({
       ]);
       clearTimeout(timeoutId);
 
-      if (serverResp) {
-        if (!serverResp.ok && serverResp.detail) {
-          // Server explicitly rejected an image or detected duplicate face
-          const detail = serverResp.detail;
+      // Không cho phép đánh dấu "đã đăng ký" nếu máy chủ chưa lưu được đặc trưng khuôn mặt
+      const failResp =
+        !serverResp
+          ? { ok: false, detail: 'Phân tích khuôn mặt quá thời gian. Vui lòng kiểm tra mạng và thử lại.' }
+          : !serverResp.ok
+          ? { ok: false, detail: serverResp.detail || 'Máy chủ không lưu được dữ liệu Face ID. Vui lòng thử lại.' }
+          : null;
+      if (failResp) {
+        {
+          const detail = failResp.detail;
           // Try to detect which sample number failed (1..5)
           const matchIdx = detail.match(/mẫu số\s*(\d+)/i);
           const failedIdx = matchIdx ? Math.max(0, Math.min(4, Number(matchIdx[1]) - 1)) : 0;
@@ -412,14 +438,21 @@ export default function FaceIdNotebookSection({
           });
           return;
         }
-        if (serverResp.ok) {
-          primaryImageUrl = resolveFaceImageUrl(serverResp.imagePath) || primaryImageUrl;
-          registeredAt = serverResp.registeredAt || registeredAt;
-        }
       }
-    } catch {
-      // Backend offline in browser-only preview -> continue with validated client extraction
+      registeredAt = serverResp!.registeredAt || registeredAt;
+    } catch (err: any) {
+      setIsExtracting(false);
+      setCollectionResult({
+        status: 'FAILED',
+        message: 'Thu mẫu Face ID thất bại',
+        reason: err?.message || 'Không phân tích được khuôn mặt. Vui lòng thử lại.',
+        failedAngleKey: 'front',
+      });
+      return;
     }
+
+    // Thu nhỏ ảnh trước khi lưu vào hồ sơ sinh viên
+    primaryImageUrl = await shrinkDataUrl(primaryImageUrl, 320, 0.8);
 
     // 3. Build feature extraction summary & save sample
     const avgSharpness = Math.round(
@@ -428,9 +461,9 @@ export default function FaceIdNotebookSection({
     const featureSummary = `Đã trích xuất 5 vector đặc trưng khuôn mặt (128-D) · Độ rõ nét TB ${avgSharpness}/100`;
 
     const sampleMap: Partial<Record<FaceAngleKey, string>> = {};
-    FACE_ANGLES.forEach((a) => {
-      sampleMap[a.key] = uploadedAngles[a.key]!.dataUrl;
-    });
+    for (const a of FACE_ANGLES) {
+      sampleMap[a.key] = await shrinkDataUrl(uploadedAngles[a.key]!.dataUrl);
+    }
 
     const successHistory = buildHistoryEntry(student.id, 'SUCCESS', undefined, featureSummary);
 

@@ -2,13 +2,19 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Client API goi toi Python Face Server (FastAPI + face_recognition +
- * OpenCV) chay tai backend/. Thay the hoan toan MediaPipe (truoc day chay
- * tren trinh duyet) - moi viec phan tich khuon mat THAT (phat hien, trich
- * embedding 128-D, do goc quay dau) deu duoc xu ly o Python backend.
+ * Nhận diện khuôn mặt chạy NGAY TRÊN TRÌNH DUYỆT (thư viện @vladmandic/face-api,
+ * mô hình ResNet 128-D tương đương dlib/face_recognition) — KHÔNG cần server Python.
+ *
+ *  - Phát hiện khuôn mặt, đo góc quay đầu (kiểm tra thực thể), trích đặc trưng 128-D: trên trình duyệt.
+ *  - Lưu đặc trưng & so khớp khi điểm danh: trên API máy chủ (api/router.ts -> Firestore),
+ *    trình duyệt KHÔNG tải được đặc trưng khuôn mặt của người khác.
+ *
+ * Các hàm xuất ra giữ nguyên tên & dạng dữ liệu như bản dùng Python trước đây
+ * để các màn hình (Sổ tay Face ID, Điểm danh) không phải sửa.
  */
+import { getSessionToken } from './serverApi.ts';
 
-const FACE_SERVER_BASE = import.meta.env.VITE_FACE_SERVER_URL || '';
+const MODEL_URL = '/face-models';
 
 export interface RegisterFaceResponse {
   ok: boolean;
@@ -16,7 +22,7 @@ export interface RegisterFaceResponse {
   imagePaths?: string[];
   sampleCount?: number;
   registeredAt?: string;
-  detail?: string; // FastAPI tra loi qua key "detail" khi co HTTPException
+  detail?: string;
 }
 
 export interface LivenessCheckResponse {
@@ -38,55 +44,207 @@ export interface VerifyFaceResponse {
   detail?: string;
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${FACE_SERVER_BASE}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    return { ok: false, ...data } as T;
+// ---------------------------------------------------------------------------
+// Nạp thư viện & mô hình (chỉ một lần, ~12MB, trình duyệt tự lưu cache)
+// ---------------------------------------------------------------------------
+type FaceApiModule = typeof import('@vladmandic/face-api');
+let faceApiPromise: Promise<FaceApiModule> | null = null;
+
+async function loadFaceApi(): Promise<FaceApiModule> {
+  if (!faceApiPromise) {
+    faceApiPromise = (async () => {
+      const faceapi = await import('@vladmandic/face-api');
+      // tfjs đi kèm thư viện tự chọn WebGL (nhanh) hoặc CPU tùy máy
+      const tf = faceapi.tf as any;
+      try {
+        await tf.setBackend('webgl');
+      } catch {
+        await tf.setBackend('cpu');
+      }
+      await tf.ready();
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL),
+      ]);
+      return faceapi;
+    })().catch((err) => {
+      faceApiPromise = null;
+      throw err;
+    });
   }
-  return { ok: true, ...data } as T;
+  return faceApiPromise;
+}
+
+/** Gọi sớm (khi mở màn hình điểm danh) để tải mô hình trước. */
+export function preloadFaceModels() {
+  void loadFaceApi().catch(() => undefined);
+}
+
+function loadImage(dataUrl: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Ảnh không hợp lệ.'));
+    img.src = dataUrl;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Góc quay đầu từ 68 điểm mốc (ảnh đã lật gương như camera trước):
+//   yaw < 0: quay đầu sang TRÁI, yaw > 0: sang PHẢI; pitch: ngẩng / cúi.
+// ---------------------------------------------------------------------------
+type Pt = { x: number; y: number };
+const avg = (pts: Pt[]): Pt => ({
+  x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+  y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+});
+
+let pitchBaseline: number | null = null;
+let lastLivenessAt = 0;
+
+function estimatePose(landmarks: { positions: Pt[] }) {
+  const p = landmarks.positions;
+  const leftEye = avg(p.slice(36, 42));
+  const rightEye = avg(p.slice(42, 48));
+  const eyeMid = { x: (leftEye.x + rightEye.x) / 2, y: (leftEye.y + rightEye.y) / 2 };
+  const eyeDist = Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y) || 1;
+  const noseTip = p[30];
+  const mouthMid = avg([p[48], p[54], p[51], p[57]]);
+
+  // Độ lệch ngang của mũi so với giữa hai mắt (chuẩn hóa theo khoảng cách hai mắt)
+  const yawOffset = (noseTip.x - eyeMid.x) / eyeDist;
+  const yawDeg = Math.max(-60, Math.min(60, yawOffset * 75));
+
+  // Tỉ lệ vị trí mũi theo chiều dọc giữa mắt và miệng; so với mức nền lúc nhìn thẳng
+  const verticalSpan = mouthMid.y - eyeMid.y || 1;
+  const ratio = (noseTip.y - eyeMid.y) / verticalSpan;
+  if (pitchBaseline === null && Math.abs(yawDeg) < 10) pitchBaseline = ratio;
+  const base = pitchBaseline ?? 0.55;
+  const pitchDeg = Math.max(-45, Math.min(45, (base - ratio) * 110));
+  return { yawDeg, pitchDeg };
 }
 
 /**
- * Dang ky Face ID bang NHIEU anh mau (mac dinh 5 anh: nhin thang/trai/
- * phai/len/thang lan 2) de tang do on dinh so khop sau nay - thay cho
- * viec chi dung 1 anh duy nhat truoc day.
+ * Phân tích MỘT khung hình camera (gọi liên tục khi quét) để biết có khuôn mặt
+ * hay không và góc quay đầu — điều khiển bước kiểm tra thực thể.
  */
-export function registerFace(params: {
+export async function checkLiveness(imageDataUrl: string): Promise<LivenessCheckResponse> {
+  try {
+    const now = Date.now();
+    if (now - lastLivenessAt > 4000) pitchBaseline = null; // phiên quét mới -> đo lại mức nền
+    lastLivenessAt = now;
+
+    const faceapi = await loadFaceApi();
+    const img = await loadImage(imageDataUrl);
+    const detections = await faceapi
+      .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.45 }))
+      .withFaceLandmarks();
+    if (detections.length === 0) {
+      return { ok: true, faceDetected: false, faceCount: 0, yawDeg: 0, pitchDeg: 0 };
+    }
+    const largest = detections.reduce((a, b) => (b.detection.box.area > a.detection.box.area ? b : a));
+    const pose = estimatePose(largest.landmarks);
+    return {
+      ok: true,
+      faceDetected: true,
+      faceCount: detections.length,
+      yawDeg: Math.round(pose.yawDeg * 100) / 100,
+      pitchDeg: Math.round(pose.pitchDeg * 100) / 100,
+    };
+  } catch (err: any) {
+    return { ok: false, faceDetected: false, faceCount: 0, yawDeg: 0, pitchDeg: 0, detail: err?.message || String(err) };
+  }
+}
+
+/** Trích đặc trưng 128-D của đúng MỘT khuôn mặt trong ảnh (độ chính xác cao). */
+async function extractDescriptor(dataUrl: string, label: string): Promise<number[]> {
+  const faceapi = await loadFaceApi();
+  const img = await loadImage(dataUrl);
+  let detections = await faceapi
+    .detectAllFaces(img, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.45 }))
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+  if (detections.length === 0) {
+    // Dự phòng: ảnh cận mặt / ảnh nhỏ -> dùng bộ dò nhanh với nhiều kích thước đầu vào
+    for (const inputSize of [416, 320, 512]) {
+      detections = await faceapi
+        .detectAllFaces(img, new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: 0.4 }))
+        .withFaceLandmarks()
+        .withFaceDescriptors();
+      if (detections.length > 0) break;
+    }
+  }
+  if (detections.length === 0) {
+    throw new Error(`Không phát hiện được khuôn mặt ở ${label}. Vui lòng chụp lại rõ mặt, đủ ánh sáng.`);
+  }
+  if (detections.length > 1) {
+    throw new Error(`${label}: phát hiện ${detections.length} khuôn mặt. Chỉ được có MỘT người trong khung hình.`);
+  }
+  return Array.from(detections[0].descriptor).map((v) => Math.round(v * 1e6) / 1e6);
+}
+
+async function postFaceApi<T>(path: string, body: unknown): Promise<T & { ok: boolean; detail?: string }> {
+  try {
+    const res = await fetch(`/api/faces/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getSessionToken()}` },
+      body: JSON.stringify(body),
+    });
+    const json: any = await res.json().catch(() => null);
+    if (!json) return { ok: false, detail: `Lỗi máy chủ (HTTP ${res.status}).` } as any;
+    if (!res.ok || !json.ok) return { ...json, ok: false, detail: json.message || json.detail } as any;
+    return json;
+  } catch {
+    return { ok: false, detail: 'Không kết nối được tới máy chủ.' } as any;
+  }
+}
+
+/**
+ * Đăng ký Face ID bằng NHIỀU ảnh mẫu (5 góc). Đặc trưng được trích trên trình duyệt
+ * rồi gửi lên máy chủ; máy chủ kiểm tra trùng với người khác và lưu lại.
+ */
+export async function registerFace(params: {
   studentId: string;
   studentName: string;
   imageDataUrls: string[];
 }): Promise<RegisterFaceResponse> {
-  return postJson<RegisterFaceResponse>('/api/faces/register', params);
+  const descriptors: number[][] = [];
+  for (let i = 0; i < params.imageDataUrls.length; i++) {
+    try {
+      descriptors.push(await extractDescriptor(params.imageDataUrls[i], `ảnh mẫu số ${i + 1}`));
+    } catch (err: any) {
+      return { ok: false, detail: err?.message || `Ảnh mẫu số ${i + 1} không hợp lệ.` };
+    }
+  }
+  return postFaceApi<RegisterFaceResponse>('register', {
+    studentId: params.studentId,
+    studentName: params.studentName,
+    descriptors,
+  });
 }
 
-/**
- * Goi lien tuc (~2-3 lan/giay) trong luc dang quet camera de lay goc quay
- * dau THAT (do bang OpenCV solvePnP o backend Python) va biet co dang
- * thay khuon mat trong khung hinh khong - dung de dieu khien tien trinh
- * kiem tra thuc the (nhin thang -> trai -> phai -> ngang len).
- */
-export function checkLiveness(imageDataUrl: string): Promise<LivenessCheckResponse> {
-  return postJson<LivenessCheckResponse>('/api/faces/liveness-check', { imageDataUrl });
-}
-
-export function verifyFace(params: {
+/** Xác thực điểm danh: trích đặc trưng ảnh vừa chụp, máy chủ so khớp với mẫu đã đăng ký. */
+export async function verifyFace(params: {
   studentId: string;
   classSectionId: string;
   imageDataUrl: string;
 }): Promise<VerifyFaceResponse> {
-  return postJson<VerifyFaceResponse>('/api/faces/verify', params);
+  let descriptor: number[];
+  try {
+    descriptor = await extractDescriptor(params.imageDataUrl, 'ảnh chụp điểm danh');
+  } catch (err: any) {
+    return { ok: false, similarityPercent: 0, detail: err?.message || 'Không phân tích được ảnh.' };
+  }
+  return postFaceApi<VerifyFaceResponse>('verify', {
+    classSectionId: params.classSectionId,
+    descriptor,
+  });
 }
 
 export async function deleteFace(studentId: string): Promise<{ ok: boolean }> {
-  const res = await fetch(`${FACE_SERVER_BASE}/api/faces/${encodeURIComponent(studentId)}`, {
-    method: 'DELETE',
-  });
-  return res.json().catch(() => ({ ok: false }));
+  return postFaceApi<{ ok: boolean }>('delete', { studentId });
 }
 
 export interface FaceStatsLogEntry {
@@ -109,19 +267,16 @@ export interface FaceStatsResponse {
 
 export async function fetchFaceStats(): Promise<FaceStatsResponse | null> {
   try {
-    const res = await fetch(`${FACE_SERVER_BASE}/api/faces/stats`);
+    const res = await fetch('/api/faces/stats', { headers: { Authorization: `Bearer ${getSessionToken()}` } });
     if (!res.ok) return null;
     const data = await res.json();
-    if (!data || !data.ok) return null;
-    return data as FaceStatsResponse;
+    return data && data.ok ? (data as FaceStatsResponse) : null;
   } catch {
     return null;
   }
 }
 
-/** Quy doi duong dan anh tuong doi (/uploads/...) do server tra ve thanh URL day du. */
+/** Giữ để tương thích: ảnh nay lưu dạng data URL / đường dẫn đầy đủ. */
 export function resolveFaceImageUrl(imagePath: string | undefined): string | undefined {
-  if (!imagePath) return undefined;
-  if (imagePath.startsWith('http')) return imagePath;
-  return `${FACE_SERVER_BASE}${imagePath}`;
+  return imagePath || undefined;
 }

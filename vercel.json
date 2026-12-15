@@ -27,6 +27,10 @@
       "destination": "/api/router?path=admin/:path*"
     },
     {
+      "source": "/api/faces/:path*",
+      "destination": "/api/router?path=faces/:path*"
+    },
+    {
       "source": "/api/health",
       "destination": "/api/router?path=health"
     },

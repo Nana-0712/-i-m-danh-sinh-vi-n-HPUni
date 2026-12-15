@@ -31,7 +31,7 @@ import {
   resolveWardCodeInList,
 } from '../lib/vnLocations.ts';
 import { normalizeAvatarUrl, compressAvatarFileToDataUrl } from '../lib/imageUrl.ts';
-import { checkLiveness, verifyFace } from '../lib/faceApi.ts';
+import { checkLiveness, verifyFace, preloadFaceModels } from '../lib/faceApi.ts';
 import {
   getPeriodsFromTimeSlot,
   getPeriodTimeRange,
@@ -465,6 +465,7 @@ export default function StudentPortal({
       return;
     }
 
+    preloadFaceModels(); // tải sẵn mô hình nhận diện trong lúc mở camera
     navigator.mediaDevices
       .getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' } })
       .then((stream) => {

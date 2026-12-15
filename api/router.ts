@@ -784,6 +784,121 @@ async function handleAdminResetPassword(db: Db, actor: Actor, body: Doc) {
   return { ok: true, password: newPassword };
 }
 
+// =====================================================================
+// Face ID: lưu đặc trưng 128-D & so khớp (đặc trưng được trích trên trình duyệt)
+// =====================================================================
+const FACE_COLLECTION = 'faceTemplates';
+const FACE_MATCH_DISTANCE = 0.5; // khoảng cách Euclid tối đa để coi là cùng người (tương ứng 50%)
+const FACE_DUPLICATE_DISTANCE = 0.42; // chặn đăng ký nếu giống người khác hơn mức này
+
+function parseDescriptor(raw: unknown): number[] | null {
+  if (!Array.isArray(raw) || raw.length !== 128) return null;
+  const out = raw.map((v) => Number(v));
+  return out.every((v) => Number.isFinite(v) && Math.abs(v) < 10) ? out : null;
+}
+
+function euclid(a: number[], b: number[]): number {
+  let sum = 0;
+  for (let i = 0; i < 128; i++) sum += (a[i] - b[i]) ** 2;
+  return Math.sqrt(sum);
+}
+
+const distanceToPercent = (d: number) => Math.round(Math.max(0, Math.min(100, (1 - Math.min(d, 1)) * 100)) * 100) / 100;
+
+function templateDescriptors(doc: Doc | null): number[][] {
+  if (!doc || !Array.isArray(doc.descriptors)) return [];
+  return doc.descriptors.map((d: any) => parseDescriptor(d?.v)).filter((d: number[] | null): d is number[] => d !== null);
+}
+
+async function handleFaceRegister(db: Db, actor: Actor, body: Doc) {
+  if (actor.session.role !== 'OFFICER' || !(hasPerm(actor, 'face_id') || hasPerm(actor, 'profiles_students'))) {
+    throw new HttpError(403, 'Bạn không có quyền đăng ký Face ID.');
+  }
+  const studentId = String(body.studentId || '').trim();
+  const descriptors = Array.isArray(body.descriptors) ? body.descriptors.map(parseDescriptor) : [];
+  if (!studentId) throw new HttpError(400, 'Thiếu mã sinh viên.');
+  if (descriptors.length < 1 || descriptors.length > 10 || descriptors.some((d) => !d)) {
+    throw new HttpError(400, 'Dữ liệu đặc trưng khuôn mặt không hợp lệ.');
+  }
+  const student = await db.get('students', toDocId(studentId));
+  if (!student) throw new HttpError(404, 'Không tìm thấy sinh viên.');
+
+  const clean = descriptors as number[][];
+  const others = await db.list(FACE_COLLECTION);
+  for (const other of others) {
+    if (other.studentId === studentId) continue;
+    for (const stored of templateDescriptors(other)) {
+      for (const d of clean) {
+        const dist = euclid(d, stored);
+        if (dist <= FACE_DUPLICATE_DISTANCE) {
+          throw new HttpError(
+            409,
+            `Khuôn mặt này khớp ${distanceToPercent(dist).toFixed(1)}% với sinh viên đã đăng ký (MSV: ${other.studentId}). Mỗi khuôn mặt thực chỉ được gắn với một tài khoản.`
+          );
+        }
+      }
+    }
+  }
+  const registeredAt = new Date().toISOString().slice(0, 19);
+  await db.set(FACE_COLLECTION, toDocId(studentId), {
+    id: studentId,
+    studentId,
+    studentName: String(body.studentName || student.name || ''),
+    descriptors: clean.map((v) => ({ v })), // Firestore không cho mảng lồng mảng
+    registeredAt,
+    updatedByUid: `OFFICER:${actor.session.id}`,
+  });
+  return { ok: true, sampleCount: clean.length, registeredAt };
+}
+
+async function handleFaceVerify(db: Db, actor: Actor, body: Doc) {
+  if (actor.session.role !== 'STUDENT') throw new HttpError(403, 'Chỉ sinh viên mới điểm danh bằng khuôn mặt.');
+  const descriptor = parseDescriptor(body.descriptor);
+  if (!descriptor) throw new HttpError(400, 'Dữ liệu khuôn mặt không hợp lệ.');
+  const template = await db.get(FACE_COLLECTION, toDocId(actor.session.id));
+  const stored = templateDescriptors(template);
+  if (stored.length === 0) {
+    throw new HttpError(404, 'Sinh viên chưa đăng ký khuôn mặt trên hệ thống. Vui lòng liên hệ Phòng đào tạo để thu mẫu Face ID.');
+  }
+  const best = Math.min(...stored.map((s) => euclid(descriptor, s)));
+  const similarityPercent = distanceToPercent(best);
+  const threshold = distanceToPercent(FACE_MATCH_DISTANCE);
+  const passed = best <= FACE_MATCH_DISTANCE;
+  return {
+    ok: true,
+    passed,
+    similarityPercent,
+    threshold,
+    reason: passed ? null : `Độ tương đồng khuôn mặt ${similarityPercent.toFixed(1)}% thấp hơn ngưỡng yêu cầu (${threshold}%).`,
+  };
+}
+
+async function handleFaceDelete(db: Db, actor: Actor, body: Doc) {
+  if (actor.session.role !== 'OFFICER' || !(hasPerm(actor, 'face_id') || hasPerm(actor, 'profiles_students'))) {
+    throw new HttpError(403, 'Bạn không có quyền xóa Face ID.');
+  }
+  const studentId = String(body.studentId || '').trim();
+  if (!studentId) throw new HttpError(400, 'Thiếu mã sinh viên.');
+  await db.del(FACE_COLLECTION, toDocId(studentId));
+  return { ok: true };
+}
+
+async function handleFaceStats(db: Db, actor: Actor) {
+  if (actor.session.role !== 'OFFICER') throw new HttpError(403, 'Bạn không có quyền xem thống kê.');
+  const logs = (await db.list('faceRecognitionLogs'))
+    .map((l) => ({
+      studentId: l.studentId,
+      classSectionId: l.classSectionId,
+      timestamp: l.timestamp,
+      similarityPercent: Number(l.similarityPercent || 0),
+      passed: Boolean(l.success),
+      reason: l.reason || null,
+    }))
+    .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  const successCount = logs.filter((l) => l.passed).length;
+  return { ok: true, totalAttempts: logs.length, successCount, failCount: logs.length - successCount, logs: logs.slice(0, 200) };
+}
+
 /** Nhập dữ liệu hàng loạt (chỉ quản trị gốc) — dùng cho trang chuyển dữ liệu từ project cũ. */
 async function handleAdminImport(db: Db, actor: Actor, body: Doc) {
   if (actor.session.role !== 'OFFICER' || actor.session.id !== ROOT_ADMIN_ID) {
@@ -999,6 +1114,10 @@ export default async function handler(req: any, res: any) {
     if (route === 'data/save' && method === 'POST') return res.status(200).json(await handleSave(db, actor, body));
     if (route === 'data/delete' && method === 'POST') return res.status(200).json(await handleDelete(db, actor, body));
     if (route === 'auth/change-password' && method === 'POST') return res.status(200).json(await handleChangePassword(db, actor, body));
+    if (route === 'faces/register' && method === 'POST') return res.status(200).json(await handleFaceRegister(db, actor, body));
+    if (route === 'faces/verify' && method === 'POST') return res.status(200).json(await handleFaceVerify(db, actor, body));
+    if (route === 'faces/delete' && method === 'POST') return res.status(200).json(await handleFaceDelete(db, actor, body));
+    if (route === 'faces/stats') return res.status(200).json(await handleFaceStats(db, actor));
     if (route === 'admin/import' && method === 'POST') return res.status(200).json(await handleAdminImport(db, actor, body));
     if (route === 'admin/reset-password' && method === 'POST') return res.status(200).json(await handleAdminResetPassword(db, actor, body));
 
