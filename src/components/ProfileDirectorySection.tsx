@@ -282,7 +282,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
       );
       return;
     }
@@ -519,7 +519,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
       );
       return;
     }
@@ -2509,7 +2509,7 @@ export default function ProfileDirectorySection({
                       onChange={(e) =>
                         setNewSId(e.target.value.replace(/\D/g, '').slice(0, STUDENT_ID_LENGTH))
                       }
-                      placeholder="VD: 202600000001"
+                      placeholder="nhập mã sinh viên"
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>

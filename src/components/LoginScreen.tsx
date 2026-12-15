@@ -353,10 +353,10 @@ export default function LoginScreen({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={
                     role === 'STUDENT'
-                      ? 'VD: 202600000001'
+                      ? 'Nhập tên đăng nhập'
                       : role === 'LECTURER'
-                      ? 'VD: nguyenkhanhlinh_cntt'
-                      : 'Ví dụ: admin'
+                      ? 'Nhập tên đăng nhập'
+                      : 'Nhập tên đăng nhập'
                   }
                   className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-250 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
                 />
@@ -487,8 +487,8 @@ export default function LoginScreen({
                       required
                       placeholder={
                         forgotRole === 'STUDENT'
-                          ? 'VD: 202600000001'
-                          : 'VD: nguyenkhanhlinh_cntt hoặc 1001'
+                          ? ''
+                          : ''
                       }
                       value={forgotUsername}
                       onChange={(e) => setForgotUsername(e.target.value)}
