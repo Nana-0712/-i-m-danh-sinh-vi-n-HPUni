@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Users, ShieldCheck, Database, Search, Download, Check, AlertCircle,
   Trash2, History, Upload, X, ArrowLeft, CheckCircle, AlertTriangle,
@@ -17,6 +17,7 @@ import { extractCohort } from '../data.ts';
 import { registerFace, deleteFace as deleteFaceOnServer, resolveFaceImageUrl } from '../lib/faceApi.ts';
 import { analyzeUploadedFaceImage, readFileAsDataUrl, FaceImageQualityResult } from '../lib/faceImageQuality.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
+import LiveFaceScanner from './LiveFaceScanner.tsx';
 
 /** Thu nhỏ ảnh mẫu (để lưu trong hồ sơ, tránh vượt giới hạn 1MB/bản ghi của Firestore). */
 function shrinkDataUrl(dataUrl: string, maxSide = 240, quality = 0.72): Promise<string> {
@@ -87,6 +88,9 @@ export default function FaceIdNotebookSection({
   const [uploadedAngles, setUploadedAngles] = useState<Partial<Record<FaceAngleKey, UploadedAngleState>>>({});
   const [isExtracting, setIsExtracting] = useState(false);
   const [highlightedFailedAngle, setHighlightedFailedAngle] = useState<FaceAngleKey | null>(null);
+  const [scanKey, setScanKey] = useState(0);
+  const [liveScanCount, setLiveScanCount] = useState(0);
+  const [pendingAutoSave, setPendingAutoSave] = useState(false);
   const [collectionResult, setCollectionResult] = useState<{
     status: 'SUCCESS' | 'FAILED';
     message: string;
@@ -202,6 +206,9 @@ export default function FaceIdNotebookSection({
     setCollectorName('Cán bộ đào tạo (ADM-955)');
     setUploadedAngles({});
     setAngleUrlInputs({});
+    setScanKey((k) => k + 1);
+    setLiveScanCount(0);
+    setPendingAutoSave(false);
     setCollectionResult(null);
     setHighlightedFailedAngle(null);
     setIsExtracting(false);
@@ -493,17 +500,29 @@ export default function FaceIdNotebookSection({
   };
 
   // Focus & scroll back to the failed angle card
+  // Quét lại từ đầu sau khi thu mẫu thất bại
   const handleGoBackToFailedPart = () => {
-    const targetKey = collectionResult?.failedAngleKey || 'front';
-    setHighlightedFailedAngle(targetKey);
     setCollectionResult(null);
-    setTimeout(() => {
-      const el = angleCardRefs.current[targetKey];
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-    }, 80);
+    setUploadedAngles({});
+    setHighlightedFailedAngle(null);
+    setPendingAutoSave(false);
+    setScanKey((k) => k + 1);
+    setLiveScanCount(0);
   };
+
+  // Nhận 5 ảnh từ bộ quét camera -> kiểm tra chất lượng -> tự động lưu mẫu
+  const handleScanComplete = async (captures: Record<FaceAngleKey, string>) => {
+    const next: Partial<Record<FaceAngleKey, UploadedAngleState>> = {};
+    for (const ang of FACE_ANGLES) {
+      const dataUrl = captures[ang.key];
+      if (!dataUrl) continue;
+      const quality = await analyzeUploadedFaceImage(dataUrl);
+      next[ang.key] = { dataUrl, fileName: `camera_${ang.key}.jpg`, analyzing: false, quality };
+    }
+    setUploadedAngles(next);
+    setPendingAutoSave(true);
+  };
+
 
   // Get history entries (including synthesized initial entry for pre-seeded students)
   const getStudentHistory = (student: Student): FaceCollectionHistoryEntry[] => {
@@ -535,6 +554,15 @@ export default function FaceIdNotebookSection({
     return [];
   };
 
+  useEffect(() => {
+    if (!pendingAutoSave) return;
+    const ready = FACE_ANGLES.every((a) => uploadedAngles[a.key] && !uploadedAngles[a.key]!.analyzing);
+    if (!ready) return;
+    setPendingAutoSave(false);
+    void handleExtractAndSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingAutoSave, uploadedAngles]);
+
   const collectingStudent = collectingStudentId
     ? students.find((s) => s.id === collectingStudentId) || null
     : null;
@@ -544,7 +572,7 @@ export default function FaceIdNotebookSection({
     : null;
 
   // Compute current collection status text
-  const uploadedCount = FACE_ANGLES.filter((a) => Boolean(uploadedAngles[a.key])).length;
+  const uploadedCount = Math.max(FACE_ANGLES.filter((a) => Boolean(uploadedAngles[a.key])).length, liveScanCount);
   const allValid =
     uploadedCount === 5 && FACE_ANGLES.every((a) => Boolean(uploadedAngles[a.key]?.quality?.valid));
   const hasInvalid = FACE_ANGLES.some((a) => uploadedAngles[a.key]?.quality && !uploadedAngles[a.key]?.quality?.valid);
@@ -558,8 +586,8 @@ export default function FaceIdNotebookSection({
     : hasInvalid
     ? 'Có ảnh chưa đạt chất lượng'
     : allValid
-    ? 'Đủ 5/5 ảnh đạt chuẩn - Sẵn sàng lưu mẫu'
-    : `Đang tải ảnh (${uploadedCount}/5 góc ảnh)`;
+    ? 'Đã quét đủ 5/5 góc - Đang lưu mẫu'
+    : `Đang quét khuôn mặt (${uploadedCount}/5 góc)`;
 
   // ---------- RENDER INLINE FACE COLLECTION VIEW ----------
   if (collectingStudent) {
@@ -577,10 +605,10 @@ export default function FaceIdNotebookSection({
             </button>
             <div>
               <h3 className="text-base font-extrabold text-slate-900">
-                Thu mẫu Face ID (Tải file ảnh đa góc)
+                Thu mẫu Face ID (Quét khuôn mặt trực tiếp)
               </h3>
               <p className="text-xs text-slate-500">
-                Tải lên 5 góc ảnh khuôn mặt, hệ thống tự kiểm tra khuôn mặt, độ rõ nét và trích xuất đặc trưng
+                Quét 5 góc khuôn mặt bằng camera, hệ thống tự chụp, kiểm tra chất lượng và trích xuất đặc trưng
               </p>
             </div>
           </div>
@@ -660,9 +688,9 @@ export default function FaceIdNotebookSection({
             </div>
 
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <span className="text-[11px] text-slate-500 block">Số lượng ảnh đã tải lên</span>
+              <span className="text-[11px] text-slate-500 block">Số góc đã quét</span>
               <span className="font-mono font-extrabold text-slate-900 text-sm mt-0.5 block tabular-nums">
-                {uploadedCount} / 5 ảnh
+                {uploadedCount} / 5 góc
               </span>
             </div>
           </div>
@@ -714,190 +742,47 @@ export default function FaceIdNotebookSection({
                   className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <RefreshCw className="h-4 w-4" />
-                  Quay lại phần bị thất bại (
-                  {FACE_ANGLES.find((a) => a.key === collectionResult.failedAngleKey)?.label || 'Kiểm tra ảnh'})
+                  Quét lại khuôn mặt
                 </button>
               )}
             </div>
           </div>
         )}
 
-        {/* 5 Angle Photo Upload Slots */}
+        {/* Quét khuôn mặt trực tiếp bằng camera (5 góc, tự chụp) */}
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
-              <h4 className="text-sm font-bold text-slate-900">
-                Tải lên 5 ảnh mẫu khuôn mặt theo góc độ
-              </h4>
+              <h4 className="text-sm font-bold text-slate-900">Quét khuôn mặt trực tiếp</h4>
               <p className="text-xs text-slate-500">
-                Mỗi ảnh tải lên được kiểm tra tự động khuôn mặt, độ rõ nét, ánh sáng và độ phân giải.
+                Hệ thống tự chụp 5 góc khi sinh viên làm đúng hướng dẫn, sau đó tự trích xuất đặc trưng và lưu mẫu.
               </p>
             </div>
-            <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">
-              Đã tải: {uploadedCount}/5 góc ảnh
-            </span>
+            <span className="text-xs font-mono font-bold text-slate-600 tabular-nums">Đã quét: {uploadedCount}/5 góc</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {FACE_ANGLES.map((angle, idx) => {
-              const item = uploadedAngles[angle.key];
-              const isHighlighted = highlightedFailedAngle === angle.key;
-              const isInvalid = Boolean(item?.quality && !item.quality.valid);
-              const isValid = Boolean(item?.quality?.valid);
+          <LiveFaceScanner
+            key={scanKey}
+            disabled={isExtracting || collectionResult?.status === 'SUCCESS'}
+            onProgress={setLiveScanCount}
+            onComplete={(captures) => void handleScanComplete(captures)}
+          />
 
-              return (
-                <div
-                  key={angle.key}
-                  ref={(el) => {
-                    angleCardRefs.current[angle.key] = el;
-                  }}
-                  className={`rounded-2xl border p-3.5 flex flex-col justify-between gap-3 transition-all ${
-                    isHighlighted
-                      ? 'border-red-500 ring-2 ring-red-400 bg-red-50/40'
-                      : isInvalid
-                      ? 'border-red-300 bg-red-50/20'
-                      : isValid
-                      ? 'border-emerald-300 bg-emerald-50/20'
-                      : 'border-slate-200 bg-slate-50/60'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-1 mb-1">
-                      <span className="text-xs font-bold text-slate-900">
-                        {idx + 1}. {angle.label}
-                      </span>
-                      {isValid && <CheckCircle className="h-4 w-4 text-emerald-600 shrink-0" />}
-                      {isInvalid && <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />}
-                    </div>
-                    <p className="text-[11px] text-slate-500 leading-snug">{angle.hint}</p>
-                  </div>
-
-                  {item ? (
-                    <div className="space-y-2">
-                      <div className="relative aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
-                        <img
-                          src={item.dataUrl}
-                          alt={angle.label}
-                          className="w-full h-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAnglePhoto(angle.key)}
-                          title="Xóa ảnh này"
-                          aria-label={`Xóa ${angle.label}`}
-                          className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-slate-900/80 hover:bg-red-600 text-white flex items-center justify-center transition-colors cursor-pointer shadow"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-
-                      {item.analyzing ? (
-                        <div className="text-[11px] text-blue-600 font-semibold flex items-center gap-1.5">
-                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                          Đang kiểm tra khuôn mặt &amp; độ nét...
-                        </div>
-                      ) : item.quality ? (
-                        <div className="space-y-1 text-[11px]">
-                          <div className="flex items-center justify-between text-slate-600 font-mono">
-                            <span>Rõ nét: {item.quality.sharpnessScore}/100</span>
-                            <span>{item.quality.width}x{item.quality.height}</span>
-                          </div>
-                          {item.quality.valid ? (
-                            <div className="text-emerald-700 font-semibold">
-                              Đạt chuẩn khuôn mặt &amp; chất lượng
-                            </div>
-                          ) : (
-                            <div className="text-red-600 font-semibold leading-snug">
-                              {item.quality.issues[0]}
-                            </div>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <label className="aspect-[4/3] rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/40 transition-colors flex flex-col items-center justify-center p-3 text-center cursor-pointer">
-                        <Upload className="h-5 w-5 text-slate-400 mb-1" />
-                        <span className="text-xs font-bold text-slate-700">Tải ảnh lên</span>
-                        <span className="text-[10px] text-slate-400 mt-0.5">JPG, PNG, WEBP</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            handleAngleFileUpload(angle.key, file);
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-
-                      <div className="flex items-center gap-1">
-                        <div className="relative flex-1 min-w-0">
-                          <LinkIcon className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400" />
-                          <input
-                            type="url"
-                            placeholder="Hoặc dán link ảnh..."
-                            value={angleUrlInputs[angle.key] || ''}
-                            onChange={(e) =>
-                              setAngleUrlInputs((prev) => ({ ...prev, [angle.key]: e.target.value }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleAngleUrlUpload(angle.key);
-                              }
-                            }}
-                            className="w-full pl-6 pr-2 py-1.5 text-[11px] bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleAngleUrlUpload(angle.key)}
-                          className="px-2 py-1.5 bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold rounded-lg shrink-0 cursor-pointer"
-                        >
-                          Gắn link
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-slate-100">
-            <div className="text-xs text-slate-500">
-              Hệ thống sẽ trích xuất vector đặc trưng khuôn mặt từ 5 góc ảnh và lưu mẫu sinh trắc học cho{' '}
-              <strong className="text-slate-800">{collectingStudent.name}</strong>.
+          {isExtracting && (
+            <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-xl px-4 py-3">
+              <RefreshCw className="h-4 w-4 animate-spin" />
+              Đang trích xuất đặc trưng khuôn mặt &amp; lưu mẫu cho {collectingStudent.name}...
             </div>
-            <div className="flex items-center gap-2.5 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={() => setCollectingStudentId(null)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-              >
-                Hủy bỏ
-              </button>
-              <button
-                type="button"
-                disabled={isExtracting}
-                onClick={handleExtractAndSave}
-                className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                {isExtracting ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    Đang trích xuất &amp; lưu mẫu...
-                  </>
-                ) : (
-                  <>
-                    <ScanFace className="h-4 w-4" />
-                    Thu mẫu &amp; Lưu mẫu
-                  </>
-                )}
-              </button>
-            </div>
+          )}
+
+          <div className="flex justify-end pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setCollectingStudentId(null)}
+              className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              {collectionResult?.status === 'SUCCESS' ? 'Đóng' : 'Hủy bỏ'}
+            </button>
           </div>
         </div>
       </div>
