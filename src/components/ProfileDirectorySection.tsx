@@ -1756,7 +1756,7 @@ export default function ProfileDirectorySection({
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400">Mật khẩu được ẩn. Bấm "Đặt lại" để đưa về mật khẩu ban đầu.</p>
+                  <p className="text-[11px] text-slate-400"></p>
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
@@ -2301,7 +2301,7 @@ export default function ProfileDirectorySection({
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400">Mật khẩu được ẩn. Bấm "Đặt lại" để đưa về mật khẩu ban đầu.</p>
+                  <p className="text-[11px] text-slate-400"></p>
                 </div>
 
                 <div className="space-y-1 sm:col-span-2">
