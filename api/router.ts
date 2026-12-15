@@ -788,7 +788,8 @@ async function handleAdminResetPassword(db: Db, actor: Actor, body: Doc) {
 // Face ID: lưu đặc trưng 128-D & so khớp (đặc trưng được trích trên trình duyệt)
 // =====================================================================
 const FACE_COLLECTION = 'faceTemplates';
-const FACE_MATCH_DISTANCE = 0.5; // khoảng cách Euclid tối đa để coi là cùng người (tương ứng 50%)
+const FACE_MATCH_DISTANCE = 0.3; // khoảng cách Euclid tối đa để coi là cùng người (tương ứng 70%). Muốn 65% -> 0.35
+const FACE_OTHER_MARGIN = 0.03; // giống người khác hơn chủ tài khoản quá mức này -> từ chối
 const FACE_DUPLICATE_DISTANCE = 0.42; // chặn đăng ký nếu giống người khác hơn mức này
 
 function parseDescriptor(raw: unknown): number[] | null {
@@ -848,29 +849,75 @@ async function handleFaceRegister(db: Db, actor: Actor, body: Doc) {
     registeredAt,
     updatedByUid: `OFFICER:${actor.session.id}`,
   });
+  faceTemplateCache = null;
   return { ok: true, sampleCount: clean.length, registeredAt };
+}
+
+// Bộ nhớ đệm mẫu khuôn mặt (giảm số lần đọc Firestore khi nhiều sinh viên điểm danh cùng lúc)
+let faceTemplateCache: { at: number; docs: Doc[] } | null = null;
+async function getAllFaceTemplates(db: Db): Promise<Doc[]> {
+  if (faceTemplateCache && Date.now() - faceTemplateCache.at < 5 * 60 * 1000) return faceTemplateCache.docs;
+  const docs = await db.list(FACE_COLLECTION);
+  faceTemplateCache = { at: Date.now(), docs };
+  return docs;
+}
+
+/** Khoảng cách tới một người = trung bình 2 mẫu gần nhất (ổn định hơn so với chỉ lấy 1 mẫu). */
+function distanceToPerson(d: number[], templates: number[][]): number {
+  const dists = templates.map((t) => euclid(d, t)).sort((x, y) => x - y);
+  if (dists.length === 0) return Infinity;
+  return dists.length === 1 ? dists[0] : (dists[0] + dists[1]) / 2;
 }
 
 async function handleFaceVerify(db: Db, actor: Actor, body: Doc) {
   if (actor.session.role !== 'STUDENT') throw new HttpError(403, 'Chỉ sinh viên mới điểm danh bằng khuôn mặt.');
-  const descriptor = parseDescriptor(body.descriptor);
-  if (!descriptor) throw new HttpError(400, 'Dữ liệu khuôn mặt không hợp lệ.');
-  const template = await db.get(FACE_COLLECTION, toDocId(actor.session.id));
-  const stored = templateDescriptors(template);
-  if (stored.length === 0) {
+  const rawList = Array.isArray(body.descriptors) ? body.descriptors : body.descriptor ? [body.descriptor] : [];
+  const descriptors = rawList.slice(0, 5).map(parseDescriptor).filter((d: number[] | null): d is number[] => d !== null);
+  if (descriptors.length < 2) {
+    throw new HttpError(400, 'Không đủ khung hình rõ mặt để xác thực. Vui lòng giữ mặt trong khung và thử lại.');
+  }
+  const ownId = actor.session.id;
+  const ownTemplate = await db.get(FACE_COLLECTION, toDocId(ownId));
+  const own = templateDescriptors(ownTemplate);
+  if (own.length === 0) {
     throw new HttpError(404, 'Sinh viên chưa đăng ký khuôn mặt trên hệ thống. Vui lòng liên hệ Phòng đào tạo để thu mẫu Face ID.');
   }
-  const best = Math.min(...stored.map((s) => euclid(descriptor, s)));
-  const similarityPercent = distanceToPercent(best);
+  const others = (await getAllFaceTemplates(db))
+    .filter((t) => t.studentId !== ownId)
+    .map((t) => ({ id: String(t.studentId), templates: templateDescriptors(t) }))
+    .filter((t) => t.templates.length > 0);
+
+  let passCount = 0;
+  let closerToOther: string | null = null;
+  const ownDists: number[] = [];
+  for (const d of descriptors) {
+    const ownDist = distanceToPerson(d, own);
+    ownDists.push(ownDist);
+    let bestOther = Infinity;
+    let bestOtherId = '';
+    for (const o of others) {
+      const dist = distanceToPerson(d, o.templates);
+      if (dist < bestOther) {
+        bestOther = dist;
+        bestOtherId = o.id;
+      }
+    }
+    const looksLikeOther = bestOther + FACE_OTHER_MARGIN < ownDist;
+    if (looksLikeOther) closerToOther = bestOtherId;
+    if (ownDist <= FACE_MATCH_DISTANCE && !looksLikeOther) passCount += 1;
+  }
+  const required = Math.ceil((descriptors.length * 2) / 3);
+  const median = [...ownDists].sort((x, y) => x - y)[Math.floor(ownDists.length / 2)];
+  const similarityPercent = distanceToPercent(median);
   const threshold = distanceToPercent(FACE_MATCH_DISTANCE);
-  const passed = best <= FACE_MATCH_DISTANCE;
-  return {
-    ok: true,
-    passed,
-    similarityPercent,
-    threshold,
-    reason: passed ? null : `Độ tương đồng khuôn mặt ${similarityPercent.toFixed(1)}% thấp hơn ngưỡng yêu cầu (${threshold}%).`,
-  };
+  const passed = passCount >= required;
+  let reason: string | null = null;
+  if (!passed) {
+    reason = closerToOther
+      ? 'Khuôn mặt không khớp với chủ tài khoản (giống một sinh viên khác đã đăng ký hơn).'
+      : `Độ tương đồng khuôn mặt ${similarityPercent.toFixed(1)}% thấp hơn ngưỡng yêu cầu (${threshold}%).`;
+  }
+  return { ok: true, passed, similarityPercent, threshold, matchedFrames: passCount, totalFrames: descriptors.length, reason };
 }
 
 async function handleFaceDelete(db: Db, actor: Actor, body: Doc) {
@@ -880,6 +927,7 @@ async function handleFaceDelete(db: Db, actor: Actor, body: Doc) {
   const studentId = String(body.studentId || '').trim();
   if (!studentId) throw new HttpError(400, 'Thiếu mã sinh viên.');
   await db.del(FACE_COLLECTION, toDocId(studentId));
+  faceTemplateCache = null;
   return { ok: true };
 }
 
