@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>eHPUni — Chuyển dữ liệu sang Firebase mới</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: #f1f5f9; color: #0f172a; }
+      .wrap { max-width: 760px; margin: 32px auto; padding: 0 16px; }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      p.sub { color: #475569; font-size: 13px; margin: 0 0 20px; }
+      .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 18px 20px; margin-bottom: 14px; }
+      .card h2 { font-size: 14px; margin: 0 0 6px; display: flex; gap: 8px; align-items: center; }
+      .num { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: #2563eb; color: #fff; font-size: 12px; align-items: center; justify-content: center; }
+      .card p { font-size: 12.5px; color: #475569; margin: 0 0 12px; line-height: 1.55; }
+      label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin: 8px 0 4px; }
+      input { width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 13px; }
+      button { padding: 9px 16px; border: 0; border-radius: 10px; background: #2563eb; color: #fff; font-weight: 700; font-size: 13px; cursor: pointer; }
+      button:disabled { opacity: .5; cursor: not-allowed; }
+      .status { font-size: 12.5px; margin-top: 10px; font-weight: 600; }
+      .ok { color: #047857; } .err { color: #b91c1c; }
+      pre#log { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 14px; font-size: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; }
+      .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .check { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: #334155; margin: 6px 0 12px; }
+      .check input { width: auto; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>Chuyển dữ liệu sang Firebase mới</h1>
+      <p class="sub">
+        Công cụ đọc toàn bộ dữ liệu ở project Firebase cũ (do AI Studio tạo) và ghi sang project Firebase mới qua API máy chủ.
+        Chỉ cần chạy <b>một lần</b>, trên máy của bạn (<code>npm run dev</code>).
+      </p>
+
+      <div class="card">
+        <h2><span class="num">1</span> Đăng nhập Gmail chủ của project cũ</h2>
+        <p>Đăng nhập bằng Gmail <b>dinhnga0712.ub@gmail.com</b> để có quyền đọc dữ liệu cũ.</p>
+        <button id="btnGoogle">Đăng nhập Google</button>
+        <div id="googleStatus" class="status"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">2</span> Đăng nhập quản trị viên gốc của hệ thống mới</h2>
+        <p>Dùng tài khoản ADMIN_USERNAME / ADMIN_PASSWORD trong file <code>.env</code> (mặc định admin / 123456).</p>
+        <label for="adminUser">Tên đăng nhập</label>
+        <input id="adminUser" value="admin" autocomplete="username" />
+        <label for="adminPass">Mật khẩu</label>
+        <input id="adminPass" type="password" autocomplete="current-password" />
+        <div style="margin-top:12px"><button id="btnAdmin">Đăng nhập máy chủ</button></div>
+        <div id="adminStatus" class="status"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="num">3</span> Chuyển dữ liệu</h2>
+        <p>Đọc 11 bảng dữ liệu (Khoa, Lớp, Học phần, Lớp học phần, Phòng, Sinh viên, Giảng viên, Quản trị viên phụ, Điểm danh, Kết quả học tập, Nhật ký Face ID) rồi ghi sang project mới.</p>
+        <label class="check"><input type="checkbox" id="chkOverwrite" checked /> Ghi đè nếu bản ghi đã có ở project mới</label>
+        <button id="btnMigrate" disabled>Bắt đầu chuyển dữ liệu</button>
+        <div id="migrateStatus" class="status"></div>
+      </div>
+
+      <pre id="log">Nhật ký sẽ hiện ở đây...</pre>
+    </div>
+    <script type="module" src="/src/migrate.ts"></script>
+  </body>
+</html>

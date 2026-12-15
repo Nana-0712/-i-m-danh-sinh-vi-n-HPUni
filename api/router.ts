@@ -1,1256 +1,1013 @@
 /**
- * @license
- * SPDX-License-Identifier: Apache-2.0
+ * eHPUni — API máy chủ duy nhất (Vercel Serverless Function + Express khi chạy local).
+ *
+ * Mọi yêu cầu /api/auth/*, /api/data/*, /api/admin/* đều đi qua file này
+ * (vercel.json rewrite -> /api/router?path=...). Máy chủ dùng Firebase Admin SDK
+ * để đọc/ghi Firestore, nên người dùng KHÔNG cần đăng nhập Gmail và trình duyệt
+ * KHÔNG bao giờ nhận được mật khẩu của bất kỳ tài khoản nào.
+ *
+ * Biến môi trường:
+ *  - FIREBASE_SERVICE_ACCOUNT : toàn bộ nội dung file JSON khóa service account (bắt buộc khi deploy)
+ *  - FIRESTORE_DATABASE_ID    : (tuỳ chọn) mặc định "(default)" — database mặc định của project Firebase
+ *  - SESSION_SECRET           : (khuyến nghị) chuỗi bí mật ký phiên đăng nhập
+ *  - ADMIN_USERNAME / ADMIN_PASSWORD : tài khoản quản trị gốc (mặc định admin / 123456)
+ *  - SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM : gửi mail quên mật khẩu
+ *
+ * Lưu ý: file này cố ý không import file nội bộ nào khác để Vercel đóng gói ổn định.
  */
+import crypto from 'node:crypto';
+import nodemailer from 'nodemailer';
 
-import React, { useState, useEffect, useRef } from 'react';
-import { AlertTriangle } from 'lucide-react';
-import {
-  Student,
-  Teacher,
-  ClassSection,
-  AttendanceRecord,
-  AcademicResult,
-  UserRole,
-  PlayRoom,
-  Course,
-  Department,
-  FaceRecognitionLog,
-  AdminClass,
-  SubAdminAccount,
-} from './types.ts';
-import {
-  INITIAL_STUDENTS,
-  INITIAL_TEACHERS,
-  INITIAL_CLASSES,
-  INITIAL_ATTENDANCE_RECORDS,
-  INITIAL_ACADEMIC_RESULTS,
-  INITIAL_ROOMS,
-  INITIAL_COURSES,
-  INITIAL_DEPARTMENTS,
-  INITIAL_ADMIN_CLASSES,
-  INITIAL_SUB_ADMINS,
-  SAMPLE_RECORD_IDS,
-  fillLessonSessions,
-} from './data.ts';
-import { normalizeStudentLock, normalizeTeacherLock } from './lib/accountLock.ts';
-import {
-  generateTeacherUsername,
-  generateUniqueTeacherUsername,
-  normalizeStudentProfile,
-  normalizeTeacherProfile,
-} from './lib/emailUtils.ts';
-import {
-  deleteEntity as deleteEntityFromFirestore,
-  saveEntity,
-  fetchServerData,
-  getSessionToken,
-  hasPendingWrites,
-  logoutRequest,
-  onSessionExpired,
-  type ServerCollectionName,
-  type ServerDataResponse,
-} from './lib/serverApi.ts';
+// =====================================================================
+// Cấu hình chung
+// =====================================================================
+const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-ehpuniattendance-2301eac7-3d43-4cc7-89c3-662bdfccd2ba';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 giờ
+const MAX_ENTITY_BYTES = 900 * 1024;
+const DELETIONS_COLLECTION = '_deletions';
+const DEFAULT_USER_PASSWORD = 'password';
+const DEFAULT_SUBADMIN_PASSWORD = '123456';
+const ROOT_ADMIN_ID = 'ADMIN_CB01';
 
-import StudentPortal from './components/StudentPortal.tsx';
-import LecturerPortal from './components/LecturerPortal.tsx';
-import OfficerPortal from './components/OfficerPortal.tsx';
-import LoginScreen from './components/LoginScreen.tsx';
-import { replaceClassOnAllPrograms } from './lib/studentPrograms.ts';
+const COLLECTIONS = [
+  'departments',
+  'adminClasses',
+  'courses',
+  'classes',
+  'rooms',
+  'students',
+  'teachers',
+  'subAdmins',
+  'attendanceRecords',
+  'academicResults',
+  'faceRecognitionLogs',
+] as const;
+type CollectionName = (typeof COLLECTIONS)[number];
+const PUBLIC_COLLECTIONS: CollectionName[] = ['departments', 'adminClasses', 'courses', 'classes', 'rooms'];
 
-const SAMPLE_PURGED_STORAGE_KEY = 'ehpuni_sample_purged_v1';
-const DATA_STORAGE_KEYS = [
-  'ehpuni_students',
-  'ehpuni_teachers',
-  'ehpuni_classes',
-  'ehpuni_courses',
-  'ehpuni_attendance_recs',
-  'ehpuni_academic_results',
-  'ehpuni_rooms',
-  'ehpuni_departments',
-  'ehpuni_admin_classes',
-  'ehpuni_sub_admins',
-  'ehpuni_face_logs',
-];
-
-/** Ghi lên máy chủ; khi đổi mã (rename) dùng saveEntityToFirestore(col, entity, previousId). */
-const saveEntityToFirestore = <T extends { id: string }>(col: ServerCollectionName, entity: T, previousId?: string) =>
-  saveEntity(col, entity, previousId);
-
-/** Gộp bản ghi mới (theo id) vào danh sách hiện có. */
-function mergeById<T extends { id: string }>(prev: T[], changed: T[], removedIds: Set<string>): T[] {
-  if (changed.length === 0 && removedIds.size === 0) return prev;
-  const byId = new Map(changed.map((c) => [c.id, c]));
-  const next = prev.filter((p) => !removedIds.has(p.id)).map((p) => byId.get(p.id) || p);
-  const existingIds = new Set(prev.map((p) => p.id));
-  for (const c of changed) if (!existingIds.has(c.id) && !removedIds.has(c.id)) next.push(c);
-  return next;
+type Role = 'STUDENT' | 'LECTURER' | 'OFFICER';
+interface Session {
+  role: Role;
+  id: string; // mã SV / mã GV / ADMIN_CB01 / id quản trị viên phụ
+  exp: number;
 }
+type Doc = Record<string, any>;
 
-function purgeSampleRecordsFromLocalStorageOnce() {
-  try {
-    if (localStorage.getItem(SAMPLE_PURGED_STORAGE_KEY) === 'true') return;
-
-    const stripIds = (key: string, ids: readonly string[]) => {
-      const raw = localStorage.getItem(key);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        const idSet = new Set(ids);
-        const filtered = parsed.filter((item: any) => !item || !idSet.has(String(item.id || '')));
-        localStorage.setItem(key, JSON.stringify(filtered));
-      }
-    };
-
-    stripIds('ehpuni_departments', SAMPLE_RECORD_IDS.departments);
-    stripIds('ehpuni_admin_classes', SAMPLE_RECORD_IDS.adminClasses);
-    stripIds('ehpuni_courses', SAMPLE_RECORD_IDS.courses);
-    stripIds('ehpuni_teachers', SAMPLE_RECORD_IDS.teachers);
-    stripIds('ehpuni_students', SAMPLE_RECORD_IDS.students);
-    stripIds('ehpuni_rooms', SAMPLE_RECORD_IDS.rooms);
-    stripIds('ehpuni_classes', SAMPLE_RECORD_IDS.classes);
-    stripIds('ehpuni_academic_results', SAMPLE_RECORD_IDS.academicResults);
-
-    const savedStudentId = localStorage.getItem('ehpuni_selected_student_id');
-    if (savedStudentId && (SAMPLE_RECORD_IDS.students as readonly string[]).includes(savedStudentId)) {
-      localStorage.removeItem('ehpuni_selected_student_id');
-    }
-
-    const savedTeacherId = localStorage.getItem('ehpuni_selected_teacher_id');
-    if (savedTeacherId && (SAMPLE_RECORD_IDS.teachers as readonly string[]).includes(savedTeacherId)) {
-      localStorage.removeItem('ehpuni_selected_teacher_id');
-    }
-
-    localStorage.setItem(SAMPLE_PURGED_STORAGE_KEY, 'true');
-  } catch {
-    // Ignore storage errors or invalid JSON
+class HttpError extends Error {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
-purgeSampleRecordsFromLocalStorageOnce();
+// =====================================================================
+// Lớp truy cập dữ liệu (Firestore thật hoặc bộ nhớ khi chạy kiểm thử)
+// =====================================================================
+interface Db {
+  get(col: string, docId: string): Promise<Doc | null>;
+  set(col: string, docId: string, data: Doc): Promise<void>;
+  update(col: string, docId: string, patch: Doc): Promise<void>;
+  del(col: string, docId: string): Promise<void>;
+  list(col: string): Promise<Doc[]>;
+  where(col: string, field: string, op: '==' | 'in' | 'array-contains', value: any): Promise<Doc[]>;
+  changedSince(col: string, sinceMs: number): Promise<Doc[]>;
+}
 
-export default function App() {
-  // --- Persistent Database State (localStorage + Cloud Firestore Sync) ---
-  const [departments, setDepartments] = useState<Department[]>(() => {
-    const saved = localStorage.getItem('ehpuni_departments');
-    return saved ? JSON.parse(saved) : INITIAL_DEPARTMENTS;
-  });
-  const departmentsRef = useRef<Department[]>(departments);
-  departmentsRef.current = departments;
+function toDocId(rawId: string): string {
+  const normalized = String(rawId || '')
+    .trim()
+    .replace(/\./g, '_dot_')
+    .replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safe = normalized.length > 0 ? normalized : `doc_${Date.now()}`;
+  return safe.slice(0, 128);
+}
 
-  const [students, setStudents] = useState<Student[]>(() => {
-    const saved = localStorage.getItem('ehpuni_students');
-    const raw: Student[] = saved ? JSON.parse(saved) : INITIAL_STUDENTS;
-    return raw.map((s) => normalizeStudentLock(normalizeStudentProfile(s)));
-  });
+function stripUndefinedDeep<T>(input: T): T {
+  if (Array.isArray(input)) {
+    return input.filter((i) => i !== undefined).map((i) => stripUndefinedDeep(i)) as unknown as T;
+  }
+  if (input && typeof input === 'object') {
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null) return input;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (v !== undefined) out[k] = stripUndefinedDeep(v);
+    }
+    return out as T;
+  }
+  return input;
+}
 
-  const [teachers, setTeachers] = useState<Teacher[]>(() => {
-    const saved = localStorage.getItem('ehpuni_teachers');
-    const raw: Teacher[] = saved ? JSON.parse(saved) : INITIAL_TEACHERS;
-    return raw.map((t) => normalizeTeacherLock(normalizeTeacherProfile(t, departments)));
-  });
-
-  const [classes, setClasses] = useState<ClassSection[]>(() => {
-    const saved = localStorage.getItem('ehpuni_classes');
-    const rawClasses = saved ? JSON.parse(saved) : INITIAL_CLASSES;
-    return rawClasses.map((c: any) => ({
-      ...c,
-      lessonSessions: fillLessonSessions(c),
-    }));
-  });
-
-  const [courses, setCourses] = useState<Course[]>(() => {
-    const saved = localStorage.getItem('ehpuni_courses');
-    return saved ? JSON.parse(saved) : INITIAL_COURSES;
-  });
-
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
-    const saved = localStorage.getItem('ehpuni_attendance_recs');
-    return saved ? JSON.parse(saved) : INITIAL_ATTENDANCE_RECORDS;
-  });
-
-  const [academicResults, setAcademicResults] = useState<AcademicResult[]>(() => {
-    const saved = localStorage.getItem('ehpuni_academic_results');
-    return saved ? JSON.parse(saved) : INITIAL_ACADEMIC_RESULTS;
-  });
-
-  const [rooms, setRooms] = useState<PlayRoom[]>(() => {
-    const saved = localStorage.getItem('ehpuni_rooms');
-    return saved ? JSON.parse(saved) : INITIAL_ROOMS;
-  });
-
-  const [adminClasses, setAdminClasses] = useState<AdminClass[]>(() => {
-    const saved = localStorage.getItem('ehpuni_admin_classes');
-    return saved ? JSON.parse(saved) : INITIAL_ADMIN_CLASSES;
-  });
-
-  const [subAdmins, setSubAdmins] = useState<SubAdminAccount[]>(() => {
-    const saved = localStorage.getItem('ehpuni_sub_admins');
-    return saved ? JSON.parse(saved) : INITIAL_SUB_ADMINS;
-  });
-
-  const [faceRecognitionLogs, setFaceRecognitionLogs] = useState<FaceRecognitionLog[]>(() => {
-    const saved = localStorage.getItem('ehpuni_face_logs');
-    return saved ? JSON.parse(saved) : [];
-  });
-
-  // --- Đồng bộ dữ liệu qua API máy chủ (không cần đăng nhập Gmail) ---
-  const isAuthorizedFirebaseSession = Boolean(getSessionToken());
-  const [serverDataReady, setServerDataReady] = useState(false);
-  const [serverError, setServerError] = useState('');
-  const [syncErrorToast, setSyncErrorToast] = useState('');
-  const serverCursorRef = useRef(0);
-  const applyServerData = (payload: ServerDataResponse) => {
-    const { data, incremental, deletions } = payload;
-    const removed = (col: ServerCollectionName) =>
-      new Set((deletions || []).filter((d) => d.collection === col).map((d) => d.id));
-    const apply = <T extends { id: string }>(
-      col: ServerCollectionName,
-      setter: React.Dispatch<React.SetStateAction<T[]>>,
-      normalize: (item: T) => T = (x) => x
-    ) => {
-      const items = ((data[col] || []) as T[]).map(normalize);
-      if (incremental) {
-        setter((prev) => mergeById(prev, items, removed(col)));
-      } else {
-        setter(items);
-      }
-    };
-    const nextDepartments = (data.departments || []) as Department[];
-    if (!incremental) departmentsRef.current = nextDepartments;
-    apply<Department>('departments', setDepartments);
-    apply<AdminClass>('adminClasses', setAdminClasses);
-    apply<Course>('courses', setCourses);
-    apply<ClassSection>('classes', setClasses, (c) => ({ ...c, lessonSessions: fillLessonSessions(c) }));
-    apply<PlayRoom>('rooms', setRooms);
-    apply<Student>('students', setStudents, (st) => normalizeStudentLock(normalizeStudentProfile(st)));
-    apply<Teacher>('teachers', setTeachers, (t) =>
-      normalizeTeacherLock(normalizeTeacherProfile(t, departmentsRef.current))
-    );
-    apply<SubAdminAccount>('subAdmins', setSubAdmins);
-    apply<AttendanceRecord>('attendanceRecords', setAttendanceRecords);
-    apply<AcademicResult>('academicResults', setAcademicResults);
-    apply<FaceRecognitionLog>('faceRecognitionLogs', setFaceRecognitionLogs);
+function createMemoryDb(): Db {
+  const g = globalThis as any;
+  if (!g.__EHPUNI_MEMORY_DB__) g.__EHPUNI_MEMORY_DB__ = new Map<string, Map<string, Doc>>();
+  const store: Map<string, Map<string, Doc>> = g.__EHPUNI_MEMORY_DB__;
+  const seedPath = process.env.EHPUNI_MEMORY_SEED || '';
+  if (seedPath && store.size === 0 && g.__EHPUNI_READ_SEED__) {
+    const seed = g.__EHPUNI_READ_SEED__(seedPath) as Record<string, Doc[]>;
+    for (const [c, docs] of Object.entries(seed)) {
+      store.set(c, new Map(docs.map((d) => [toDocId(String(d.id)), { ...d, syncedAt: 1 }])));
+    }
+  }
+  const colMap = (c: string) => {
+    if (!store.has(c)) store.set(c, new Map());
+    return store.get(c)!;
   };
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const msg = (e as CustomEvent).detail || 'Lưu dữ liệu lên máy chủ thất bại.';
-      setSyncErrorToast(String(msg));
-      window.setTimeout(() => setSyncErrorToast(''), 6000);
-    };
-    window.addEventListener('ehpuni:sync-error', handler);
-    return () => window.removeEventListener('ehpuni:sync-error', handler);
-  }, []);
-
-  // Save changes to localStorage for local cache
-  useEffect(() => {
-    localStorage.setItem('ehpuni_students', JSON.stringify(students));
-  }, [students]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_teachers', JSON.stringify(teachers));
-  }, [teachers]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_classes', JSON.stringify(classes));
-  }, [classes]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_courses', JSON.stringify(courses));
-  }, [courses]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_attendance_recs', JSON.stringify(attendanceRecords));
-  }, [attendanceRecords]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_academic_results', JSON.stringify(academicResults));
-  }, [academicResults]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_rooms', JSON.stringify(rooms));
-  }, [rooms]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_departments', JSON.stringify(departments));
-  }, [departments]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_admin_classes', JSON.stringify(adminClasses));
-  }, [adminClasses]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_sub_admins', JSON.stringify(subAdmins));
-  }, [subAdmins]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_face_logs', JSON.stringify(faceRecognitionLogs));
-  }, [faceRecognitionLogs]);
-
-  // --- Administrative Handlers (State + Firestore Cloud Persistence) ---
-  const handleAddDepartment = (newDept: Department) => {
-    setDepartments((prev) => [...prev, newDept]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('departments', newDept);
-    }
-  };
-
-  const handleUpdateDepartment = (updatedDept: Department, previousName?: string) => {
-    const existingDept = departments.find((d) => d.id === updatedDept.id);
-    const oldDeptName = previousName || existingDept?.name || updatedDept.name;
-    const isNameChanged = Boolean(previousName && previousName !== updatedDept.name);
-    const isCodeChanged = Boolean(
-      existingDept && existingDept.code.trim().toUpperCase() !== updatedDept.code.trim().toUpperCase()
-    );
-    const nextDepartments = departments.map((d) => (d.id === updatedDept.id ? updatedDept : d));
-
-    setDepartments(nextDepartments);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('departments', updatedDept);
-    }
-
-    if (isNameChanged || isCodeChanged) {
-      const updatedTeachersList: Teacher[] = [];
-      const nextTeachers = teachers.map((t) => {
-        if (t.department !== oldDeptName && t.department !== updatedDept.name) return t;
-        const oldAutoBase = generateTeacherUsername(t.name, oldDeptName, departments);
-        const currentUsername = (t.username || '').trim().toLowerCase();
-        const shouldAutoRefreshUsername =
-          !currentUsername ||
-          (oldAutoBase &&
-            (currentUsername === oldAutoBase ||
-              new RegExp(`^${oldAutoBase.split('_')[0]}\\d*_${oldAutoBase.split('_')[1] || ''}$`).test(
-                currentUsername
-              )));
-        const nextUsername = shouldAutoRefreshUsername
-          ? generateUniqueTeacherUsername(
-              t.name,
-              updatedDept.name,
-              nextDepartments,
-              teachers.filter((other) => other.id !== t.id).map((other) => other.username),
-              t.username
-            )
-          : t.username;
-        const nextT: Teacher = {
-          ...t,
-          department: updatedDept.name,
-          username: nextUsername,
-        };
-        updatedTeachersList.push(nextT);
-        return nextT;
-      });
-
-      if (updatedTeachersList.length > 0) {
-        setTeachers(nextTeachers);
-        if (isAuthorizedFirebaseSession) {
-          updatedTeachersList.forEach((t) => void saveEntityToFirestore('teachers', t));
-        }
-      }
-    }
-
-    if (isNameChanged && previousName) {
-      const updatedStudents = students
-        .filter((s) => s.department === previousName)
-        .map((s) => ({ ...s, department: updatedDept.name }));
-      const updatedCourses = courses
-        .filter((c) => c.department === previousName)
-        .map((c) => ({ ...c, department: updatedDept.name }));
-      const updatedClasses = classes
-        .filter((c) => c.department === previousName)
-        .map((c) => ({ ...c, department: updatedDept.name }));
-      const updatedAdminClasses = adminClasses
-        .filter((ac) => ac.department === previousName)
-        .map((ac) => ({ ...ac, department: updatedDept.name }));
-
-      setStudents((prev) =>
-        prev.map((s) => (s.department === previousName ? { ...s, department: updatedDept.name } : s))
-      );
-      setCourses((prev) =>
-        prev.map((c) => (c.department === previousName ? { ...c, department: updatedDept.name } : c))
-      );
-      setClasses((prev) =>
-        prev.map((c) => (c.department === previousName ? { ...c, department: updatedDept.name } : c))
-      );
-      setAdminClasses((prev) =>
-        prev.map((ac) => (ac.department === previousName ? { ...ac, department: updatedDept.name } : ac))
-      );
-
-      if (isAuthorizedFirebaseSession) {
-        updatedStudents.forEach((s) => void saveEntityToFirestore('students', s));
-        updatedCourses.forEach((c) => void saveEntityToFirestore('courses', c));
-        updatedClasses.forEach((c) => void saveEntityToFirestore('classes', c));
-        updatedAdminClasses.forEach((ac) => void saveEntityToFirestore('adminClasses', ac));
-      }
-    }
-  };
-
-  const handleDeleteDepartment = (deptId: string) => {
-    setDepartments((prev) => prev.filter((d) => d.id !== deptId));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('departments', deptId);
-    }
-  };
-
-  const handleAddAdminClass = (newCls: AdminClass) => {
-    setAdminClasses((prev) => [...prev, newCls]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('adminClasses', newCls);
-    }
-  };
-
-  const handleUpdateAdminClass = (updatedCls: AdminClass, previousId?: string) => {
-    const targetOldId = previousId || updatedCls.id;
-    setAdminClasses((prev) => prev.map((c) => (c.id === targetOldId ? updatedCls : c)));
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('adminClasses', updatedCls, previousId);
-    }
-    if (previousId) {
-      // Cập nhật mọi chương trình (ngành chính + chương trình 2, 3...) đang thuộc lớp cũ
-      const affectedStudents = students
-        .map((s) => replaceClassOnAllPrograms(s, targetOldId, updatedCls.id, updatedCls))
-        .filter((s): s is Student => s !== null);
-      if (affectedStudents.length > 0) {
-        const byId = new Map(affectedStudents.map((s) => [s.id, s]));
-        setStudents((prev) => prev.map((s) => byId.get(s.id) || s));
-        if (isAuthorizedFirebaseSession) {
-          affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
-        }
-      }
-    }
-  };
-
-  const handleDeleteAdminClass = (classId: string) => {
-    const affectedStudents = students
-      .map((s) => replaceClassOnAllPrograms(s, classId, ''))
-      .filter((s): s is Student => s !== null);
-    const affectedById = new Map(affectedStudents.map((s) => [s.id, s]));
-    setAdminClasses((prev) => prev.filter((c) => c.id !== classId));
-    setStudents((prev) => prev.map((s) => affectedById.get(s.id) || s));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('adminClasses', classId);
-      affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
-    }
-  };
-
-  const handleAddSubAdmin = (account: SubAdminAccount) => {
-    setSubAdmins((prev) => [...prev, account]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('subAdmins', account);
-    }
-  };
-
-  const handleUpdateSubAdmin = (updated: SubAdminAccount) => {
-    setSubAdmins((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('subAdmins', updated);
-    }
-  };
-
-  const handleDeleteSubAdmin = (id: string) => {
-    setSubAdmins((prev) => prev.filter((a) => a.id !== id));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('subAdmins', id);
-    }
-  };
-
-  const handleLogFaceRecognition = (log: FaceRecognitionLog) => {
-    setFaceRecognitionLogs((prev) => [log, ...prev]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('faceRecognitionLogs', log);
-    }
-  };
-
-  const handleAddRoom = (newR: PlayRoom) => {
-    setRooms((prev) => [...prev, newR]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('rooms', newR);
-    }
-  };
-
-  const handleUpdateRoom = (updatedR: PlayRoom) => {
-    setRooms((prev) => prev.map((r) => (r.id === updatedR.id ? updatedR : r)));
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('rooms', updatedR);
-    }
-  };
-
-  const handleDeleteRoom = (roomId: string) => {
-    setRooms((prev) => prev.filter((r) => r.id !== roomId));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('rooms', roomId);
-    }
-  };
-
-  const handleAddStudent = (newS: Student) => {
-    const normalized = normalizeStudentLock(
-      normalizeStudentProfile({
-        ...newS,
-        password: newS.password || 'password',
-        enrolledClassIds: newS.enrolledClassIds || [],
-      })
-    );
-    setStudents((prev) => [...prev, normalized]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('students', normalized);
-    }
-  };
-
-  const handleDeleteStudent = (studentId: string) => {
-    setStudents((prev) => prev.filter((s) => s.id !== studentId));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('students', studentId);
-    }
-  };
-
-  const handleAddTeacher = (newT: Teacher) => {
-    const normalized = normalizeTeacherLock(
-      normalizeTeacherProfile({ ...newT, password: newT.password || 'password' }, departments)
-    );
-    setTeachers((prev) => [...prev, normalized]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('teachers', normalized);
-    }
-  };
-
-  const handleEditTeacher = (updatedT: Teacher, previousId?: string) => {
-    const normalized = normalizeTeacherLock(normalizeTeacherProfile(updatedT, departments));
-    const targetOldId = previousId || normalized.id;
-    const isIdChanged = Boolean(previousId && previousId !== normalized.id);
-
-    setTeachers((prev) => prev.map((t) => (t.id === targetOldId ? normalized : t)));
-
-    if (isIdChanged && previousId) {
-      if (selectedTeacherId === previousId) {
-        setSelectedTeacherId(normalized.id);
-      }
-      const affectedClasses = classes
-        .filter(
-          (c) =>
-            c.teacherId === previousId ||
-            (c.teacherIds || []).includes(previousId) ||
-            (c.lessonSessions || []).some((s) => s.teacherId === previousId)
+  const clone = (d: Doc) => JSON.parse(JSON.stringify(d));
+  const stamp = (d: Doc) => ({ ...d, syncedAt: Date.now() });
+  return {
+    async get(c, id) {
+      const d = colMap(c).get(id);
+      return d ? clone(d) : null;
+    },
+    async set(c, id, data) {
+      colMap(c).set(id, stamp(clone(data)));
+    },
+    async update(c, id, patch) {
+      const cur = colMap(c).get(id);
+      if (!cur) throw new HttpError(404, 'Không tìm thấy dữ liệu cần cập nhật.');
+      colMap(c).set(id, stamp({ ...cur, ...clone(patch) }));
+    },
+    async del(c, id) {
+      colMap(c).delete(id);
+    },
+    async list(c) {
+      return [...colMap(c).values()].map(clone);
+    },
+    async where(c, field, op, value) {
+      return [...colMap(c).values()]
+        .filter((d) =>
+          op === '=='
+            ? d[field] === value
+            : op === 'in'
+            ? (value as any[]).includes(d[field])
+            : Array.isArray(d[field]) && d[field].includes(value)
         )
-        .map((c) => ({
-          ...c,
-          teacherId: c.teacherId === previousId ? normalized.id : c.teacherId,
-          teacherIds: c.teacherIds?.map((id) => (id === previousId ? normalized.id : id)),
-          lessonSessions: c.lessonSessions?.map((s) =>
-            s.teacherId === previousId ? { ...s, teacherId: normalized.id } : s
-          ),
-        }));
-      const affectedAdminClasses = adminClasses
-        .filter((ac) => ac.advisorTeacherId === previousId)
-        .map((ac) => ({ ...ac, advisorTeacherId: normalized.id }));
-
-      if (affectedClasses.length > 0) {
-        setClasses((prev) =>
-          prev.map((c) =>
-            c.teacherId === previousId ||
-            (c.teacherIds || []).includes(previousId) ||
-            (c.lessonSessions || []).some((s) => s.teacherId === previousId)
-              ? {
-                  ...c,
-                  teacherId: c.teacherId === previousId ? normalized.id : c.teacherId,
-                  teacherIds: c.teacherIds?.map((id) => (id === previousId ? normalized.id : id)),
-                  lessonSessions: c.lessonSessions?.map((s) =>
-                    s.teacherId === previousId ? { ...s, teacherId: normalized.id } : s
-                  ),
-                }
-              : c
-          )
-        );
-      }
-      if (affectedAdminClasses.length > 0) {
-        setAdminClasses((prev) =>
-          prev.map((ac) =>
-            ac.advisorTeacherId === previousId ? { ...ac, advisorTeacherId: normalized.id } : ac
-          )
-        );
-      }
-
-      if (isAuthorizedFirebaseSession) {
-        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
-        void saveEntityToFirestore('teachers', normalized, previousId);
-        affectedClasses.forEach((c) => void saveEntityToFirestore('classes', c));
-        affectedAdminClasses.forEach((ac) => void saveEntityToFirestore('adminClasses', ac));
-      }
-      return;
-    }
-
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('teachers', normalized);
-    }
+        .map(clone);
+    },
+    async changedSince(c, since) {
+      return [...colMap(c).values()].filter((d) => Number(d.syncedAt || 0) > since).map(clone);
+    },
   };
+}
 
-  const handleDeleteTeacher = (teacherId: string) => {
-    setTeachers((prev) => prev.filter((t) => t.id !== teacherId));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('teachers', teacherId);
-    }
-  };
+let realDbPromise: Promise<Db> | null = null;
 
-  const handleAddCourse = (newCourse: Course) => {
-    const created: Course = { ...newCourse, isLocked: false };
-    setCourses((prev) => [...prev, created]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('courses', created);
-    }
-  };
-
-  const handleUpdateCourse = (updatedCourse: Course, previousId?: string) => {
-    const targetOldId = previousId || updatedCourse.id;
-    const isIdChanged = Boolean(previousId && previousId !== updatedCourse.id);
-
-    setCourses((prev) => prev.map((c) => (c.id === targetOldId ? updatedCourse : c)));
-
-    if (isIdChanged && previousId) {
-      const affectedClasses = classes
-        .filter((c) => c.courseId === previousId)
-        .map((c) => ({ ...c, courseId: updatedCourse.id }));
-      if (affectedClasses.length > 0) {
-        setClasses((prev) =>
-          prev.map((c) => (c.courseId === previousId ? { ...c, courseId: updatedCourse.id } : c))
-        );
-      }
-      if (isAuthorizedFirebaseSession) {
-        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
-        void saveEntityToFirestore('courses', updatedCourse, previousId);
-        affectedClasses.forEach((c) => void saveEntityToFirestore('classes', c));
-      }
-      return;
-    }
-
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('courses', updatedCourse);
-    }
-  };
-
-  const handleDeleteCourse = (courseId: string) => {
-    setCourses((prev) => prev.filter((c) => c.id !== courseId));
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('courses', courseId);
-    }
-  };
-
-  const handleAddClass = (newC: ClassSection) => {
-    const hydrated = { ...newC, lessonSessions: fillLessonSessions(newC) };
-    setClasses((prev) => [...prev, hydrated]);
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('classes', hydrated);
-    }
-  };
-
-  const handleEditClass = (updatedC: ClassSection, previousId?: string) => {
-    const hydrated = { ...updatedC, lessonSessions: fillLessonSessions(updatedC) };
-    const targetOldId = previousId || hydrated.id;
-    const isIdChanged = Boolean(previousId && previousId !== hydrated.id);
-
-    setClasses((prev) => prev.map((c) => (c.id === targetOldId ? hydrated : c)));
-
-    if (isIdChanged && previousId) {
-      const affectedStudents = students
-        .filter((s) => (s.enrolledClassIds || []).includes(previousId))
-        .map((s) => ({
-          ...s,
-          enrolledClassIds: (s.enrolledClassIds || []).map((id) =>
-            id === previousId ? hydrated.id : id
-          ),
-        }));
-      const affectedAttendance = attendanceRecords
-        .filter((r) => r.classSectionId === previousId)
-        .map((r) => ({ ...r, classSectionId: hydrated.id }));
-      const affectedFaceLogs = faceRecognitionLogs
-        .filter((fl) => fl.classSectionId === previousId)
-        .map((fl) => ({ ...fl, classSectionId: hydrated.id }));
-
-      if (affectedStudents.length > 0) {
-        setStudents((prev) =>
-          prev.map((s) =>
-            (s.enrolledClassIds || []).includes(previousId)
-              ? {
-                  ...s,
-                  enrolledClassIds: (s.enrolledClassIds || []).map((id) =>
-                    id === previousId ? hydrated.id : id
-                  ),
-                }
-              : s
-          )
-        );
-      }
-      if (affectedAttendance.length > 0) {
-        setAttendanceRecords((prev) =>
-          prev.map((r) =>
-            r.classSectionId === previousId ? { ...r, classSectionId: hydrated.id } : r
-          )
-        );
-      }
-      if (affectedFaceLogs.length > 0) {
-        setFaceRecognitionLogs((prev) =>
-          prev.map((fl) =>
-            fl.classSectionId === previousId ? { ...fl, classSectionId: hydrated.id } : fl
-          )
-        );
-      }
-
-      if (isAuthorizedFirebaseSession) {
-        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
-        void saveEntityToFirestore('classes', hydrated, previousId);
-        affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
-        affectedAttendance.forEach((r) => void saveEntityToFirestore('attendanceRecords', r));
-        affectedFaceLogs.forEach((fl) => void saveEntityToFirestore('faceRecognitionLogs', fl));
-      }
-      return;
-    }
-
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('classes', hydrated);
-    }
-  };
-
-  const handleDeleteClass = (classId: string) => {
-    const affectedStudents = students
-      .filter((s) => (s.enrolledClassIds || []).includes(classId))
-      .map((s) => ({
-        ...s,
-        enrolledClassIds: (s.enrolledClassIds || []).filter((id) => id !== classId),
-      }));
-
-    setClasses((prev) => prev.filter((c) => c.id !== classId));
-    if (affectedStudents.length > 0) {
-      setStudents((prev) =>
-        prev.map((s) =>
-          (s.enrolledClassIds || []).includes(classId)
-            ? { ...s, enrolledClassIds: (s.enrolledClassIds || []).filter((id) => id !== classId) }
-            : s
-        )
-      );
-    }
-    if (isAuthorizedFirebaseSession) {
-      void deleteEntityFromFirestore('classes', classId);
-      affectedStudents.forEach((s) => void saveEntityToFirestore('students', s));
-    }
-  };
-
-  // --- Demo Camera Configuration ---
-  const [simulatedDeviceCamera] = useState(false);
-
-  // --- Active Session Switcher ---
-  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
-    const saved = localStorage.getItem('ehpuni_is_logged_in');
-    return saved ? JSON.parse(saved) : false;
-  });
-  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-
-  const [activeRole, setActiveRole] = useState<UserRole>(() => {
-    const saved = localStorage.getItem('ehpuni_active_role');
-    return (saved as UserRole) || 'STUDENT';
-  });
-
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
-    const saved = localStorage.getItem('ehpuni_selected_student_id');
-    return saved || '';
-  });
-
-  const [selectedTeacherId, setSelectedTeacherId] = useState<string>(() => {
-    const saved = localStorage.getItem('ehpuni_selected_teacher_id');
-    return saved || '';
-  });
-
-  const [selectedOfficerId, setSelectedOfficerId] = useState<string>(() => {
-    const saved = localStorage.getItem('ehpuni_selected_officer_id');
-    return saved || 'ADMIN_CB01';
-  });
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_is_logged_in', JSON.stringify(isLoggedIn));
-  }, [isLoggedIn]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_active_role', activeRole);
-  }, [activeRole]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_selected_student_id', selectedStudentId);
-  }, [selectedStudentId]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_selected_teacher_id', selectedTeacherId);
-  }, [selectedTeacherId]);
-
-  useEffect(() => {
-    localStorage.setItem('ehpuni_selected_officer_id', selectedOfficerId);
-  }, [selectedOfficerId]);
-
-  const clearLocalDataCache = () => {
-    DATA_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k));
-    setStudents([]);
-    setTeachers([]);
-    setClasses([]);
-    setCourses([]);
-    setAttendanceRecords([]);
-    setAcademicResults([]);
-    setRooms([]);
-    setDepartments([]);
-    setAdminClasses([]);
-    setSubAdmins([]);
-    setFaceRecognitionLogs([]);
-  };
-
-  const performLogout = () => {
-    logoutRequest();
-    setIsLoggedIn(false);
-    setServerDataReady(false);
-    serverCursorRef.current = 0;
-    clearLocalDataCache();
-  };
-
-  // Phiên hết hạn hoặc không còn hợp lệ -> đăng xuất
-  useEffect(() => onSessionExpired(() => performLogout()), []);
-
-  // Không có phiên máy chủ (VD: phiên cũ trước khi nâng cấp) -> yêu cầu đăng nhập lại
-  useEffect(() => {
-    if (isLoggedIn && !getSessionToken()) performLogout();
-  }, [isLoggedIn]);
-
-  // Tải dữ liệu lần đầu sau khi đăng nhập, sau đó cập nhật phần thay đổi mỗi phút / khi quay lại tab
-  useEffect(() => {
-    if (!isLoggedIn || !getSessionToken()) return;
-    let cancelled = false;
-    let lastPoll = 0;
-    serverCursorRef.current = 0;
-    setServerError('');
-
-    const load = async (full: boolean) => {
-      if (!full && (hasPendingWrites() || serverCursorRef.current === 0)) return;
-      lastPoll = Date.now();
-      const res = await fetchServerData(full ? undefined : serverCursorRef.current);
-      if (cancelled) return;
-      if (!res.ok || !res.data) {
-        if (full) setServerError(res.message || 'Không tải được dữ liệu từ máy chủ.');
-        return;
-      }
-      applyServerData(res.data);
-      serverCursorRef.current = res.data.cursor;
-      setServerError('');
-      setServerDataReady(true);
-    };
-
-    void load(true);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load(false);
-    }, 60000);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastPoll > 15000) void load(false);
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onVisible);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onVisible);
-    };
-  }, [isLoggedIn, activeRole, selectedStudentId, selectedTeacherId, selectedOfficerId]);
-
-  const handleLoginSuccess = (role: UserRole, id: string) => {
-    clearLocalDataCache();
-    setServerDataReady(false);
-    setActiveRole(role);
-    if (role === 'STUDENT') {
-      setSelectedStudentId(id);
-    } else if (role === 'LECTURER') {
-      setSelectedTeacherId(id);
-    } else if (role === 'OFFICER') {
-      setSelectedOfficerId(id || 'ADMIN_CB01');
-    }
-    setIsLoggedIn(true);
-  };
-
-  // Get active student or teacher details from state
-  const currentStudentObj = students.find((s) => s.id === selectedStudentId) || null;
-  const currentTeacherObj = teachers.find((t) => t.id === selectedTeacherId) || null;
-
-  useEffect(() => {
-    if (!isLoggedIn || !serverDataReady) return;
-    if ((activeRole === 'STUDENT' && !currentStudentObj) || (activeRole === 'LECTURER' && !currentTeacherObj)) {
-      setIsLoggedIn(false);
-    }
-  }, [isLoggedIn, serverDataReady, activeRole, currentStudentObj, currentTeacherObj]);
-
-  // --- Core CRUD Handlers passed as Props ---
-  const handleRegisterFace = (studentId: string, imageUri: string) => {
-    const existing = students.find((s) => s.id === studentId);
-    const updated: Student | null = existing
-      ? {
-          ...existing,
-          facialTemplateRegistered: true,
-          facialRegisteredAt: new Date().toISOString(),
-          facialCapturedImage: imageUri,
-        }
-      : null;
-
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          return {
-            ...s,
-            facialTemplateRegistered: true,
-            facialRegisteredAt: updated?.facialRegisteredAt || new Date().toISOString(),
-            facialCapturedImage: imageUri,
-          };
-        }
-        return s;
-      })
+async function createFirestoreDb(): Promise<Db> {
+  const rawKey = process.env.FIREBASE_SERVICE_ACCOUNT || '';
+  if (!rawKey.trim()) {
+    throw new HttpError(
+      503,
+      'Máy chủ chưa được cấu hình khóa Firebase (biến môi trường FIREBASE_SERVICE_ACCOUNT). Vui lòng liên hệ quản trị viên.',
+      'FIREBASE_NOT_CONFIGURED'
     );
-    if (updated && isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('students', updated);
+  }
+  let serviceAccount: any;
+  try {
+    serviceAccount = JSON.parse(rawKey);
+  } catch {
+    throw new HttpError(503, 'Giá trị FIREBASE_SERVICE_ACCOUNT không phải JSON hợp lệ.', 'FIREBASE_BAD_KEY');
+  }
+  if (typeof serviceAccount.private_key === 'string') {
+    serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+  }
+  const { initializeApp, getApps, cert } = await import('firebase-admin/app');
+  const { getFirestore, FieldValue, Timestamp } = await import('firebase-admin/firestore');
+  const app = getApps().find((a) => a.name === 'ehpuni-admin') || initializeApp({ credential: cert(serviceAccount) }, 'ehpuni-admin');
+  // Project do AI Studio tạo dùng database riêng; project Firebase tự tạo dùng database "(default)"
+  const databaseId = (
+    process.env.FIRESTORE_DATABASE_ID ||
+    (serviceAccount.project_id === 'linen-domain-06t0w' ? DEFAULT_FIRESTORE_DATABASE_ID : '(default)')
+  ).trim();
+  const fs = databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
+
+  const fromSnap = (snap: any): Doc => {
+    const data = snap.data() || {};
+    const out: Doc = {};
+    for (const [k, v] of Object.entries(data)) {
+      out[k] = v && typeof (v as any).toMillis === 'function' ? (v as any).toMillis() : v;
     }
+    return out;
   };
+  const stamp = () => ({ syncedAt: FieldValue.serverTimestamp() });
 
-  const handleDeleteFacePattern = (studentId: string) => {
-    const existing = students.find((s) => s.id === studentId);
-    const updated: Student | null = existing
-      ? {
-          ...existing,
-          facialTemplateRegistered: false,
-          facialRegisteredAt: undefined,
-          facialCapturedImage: undefined,
-          facialSampleImages: undefined,
+  return {
+    async get(c, id) {
+      const snap = await fs.collection(c).doc(id).get();
+      return snap.exists ? fromSnap(snap) : null;
+    },
+    async set(c, id, data) {
+      await fs.collection(c).doc(id).set({ ...stripUndefinedDeep(data), ...stamp() });
+    },
+    async update(c, id, patch) {
+      await fs.collection(c).doc(id).update({ ...stripUndefinedDeep(patch), ...stamp() });
+    },
+    async del(c, id) {
+      await fs.collection(c).doc(id).delete();
+    },
+    async list(c) {
+      const snap = await fs.collection(c).get();
+      return snap.docs.map(fromSnap);
+    },
+    async where(c, field, op, value) {
+      if (op === 'in') {
+        const values = value as any[];
+        if (values.length === 0) return [];
+        const out: Doc[] = [];
+        for (let i = 0; i < values.length; i += 30) {
+          const snap = await fs.collection(c).where(field, 'in', values.slice(i, i + 30)).get();
+          out.push(...snap.docs.map(fromSnap));
         }
-      : null;
-
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          return {
-            ...s,
-            facialTemplateRegistered: false,
-            facialRegisteredAt: undefined,
-            facialCapturedImage: undefined,
-            facialSampleImages: undefined,
-          };
-        }
-        return s;
-      })
-    );
-    if (updated && isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('students', updated);
-    }
-  };
-
-  const handleAddAttendance = (record: AttendanceRecord) => {
-    const recordDate = record.sessionDate || new Date(record.timestamp).toISOString().split('T')[0];
-    const existing = attendanceRecords.find(
-      (r) =>
-        r.studentId === record.studentId &&
-        r.classSectionId === record.classSectionId &&
-        (r.sessionDate === recordDate ||
-          (r.timestamp && new Date(r.timestamp).toISOString().split('T')[0] === recordDate))
-    );
-
-    const resolvedRecord: AttendanceRecord = existing
-      ? { ...existing, ...record, id: existing.id }
-      : record;
-
-    setAttendanceRecords((prev) => {
-      const existingIdx = prev.findIndex(
-        (r) =>
-          r.studentId === record.studentId &&
-          r.classSectionId === record.classSectionId &&
-          (r.sessionDate === recordDate ||
-            (r.timestamp && new Date(r.timestamp).toISOString().split('T')[0] === recordDate))
-      );
-
-      if (existingIdx !== -1) {
-        const copy = [...prev];
-        copy[existingIdx] = {
-          ...copy[existingIdx],
-          ...record,
-          id: copy[existingIdx].id,
-        };
-        return copy;
+        return out;
       }
-      return [record, ...prev];
+      const snap = await fs.collection(c).where(field, op, value).get();
+      return snap.docs.map(fromSnap);
+    },
+    async changedSince(c, since) {
+      const snap = await fs.collection(c).where('syncedAt', '>', Timestamp.fromMillis(since)).get();
+      return snap.docs.map(fromSnap);
+    },
+  };
+}
+
+async function getDb(): Promise<Db> {
+  if (process.env.EHPUNI_MEMORY_DB === '1') return createMemoryDb();
+  if (!realDbPromise) {
+    realDbPromise = createFirestoreDb().catch((err) => {
+      realDbPromise = null;
+      throw err;
     });
+  }
+  return realDbPromise;
+}
 
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('attendanceRecords', resolvedRecord);
+// =====================================================================
+// Phiên đăng nhập (token ký HMAC, không cần lưu trên máy chủ)
+// =====================================================================
+function getSessionSecret(): string {
+  const explicit = (process.env.SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const key = process.env.FIREBASE_SERVICE_ACCOUNT || '';
+  if (key) return crypto.createHash('sha256').update(`ehpuni-session:${key}`).digest('hex');
+  return 'ehpuni-dev-only-secret';
+}
+
+const b64url = (buf: Buffer | string) =>
+  Buffer.from(buf).toString('base64').replace(/=+$/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+function signSession(role: Role, id: string): string {
+  const payload: Session = { role, id, exp: Date.now() + SESSION_TTL_MS };
+  const body = b64url(JSON.stringify(payload));
+  const sig = b64url(crypto.createHmac('sha256', getSessionSecret()).update(body).digest());
+  return `${body}.${sig}`;
+}
+
+function readSession(req: any): Session | null {
+  const header = String(req.headers?.authorization || req.headers?.Authorization || '');
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token || !token.includes('.')) return null;
+  const [body, sig] = token.split('.');
+  const expected = b64url(crypto.createHmac('sha256', getSessionSecret()).update(body).digest());
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    if (!['STUDENT', 'LECTURER', 'OFFICER'].includes(parsed.role) || typeof parsed.id !== 'string') return null;
+    return parsed as Session;
+  } catch {
+    return null;
+  }
+}
+
+// =====================================================================
+// Quy tắc nghiệp vụ dùng chung (sao chép từ src/lib để file độc lập)
+// =====================================================================
+const STUDENT_AUTO_LOCK = ['Bảo lưu', 'Thôi học', 'Đã tốt nghiệp'];
+const TEACHER_AUTO_LOCK = ['Tạm ngừng giảng dạy', 'Đã nghỉ việc'];
+
+function isStudentLocked(st: Doc): { locked: boolean; byStatus: boolean } {
+  const status = st.academicStatus || 'Đang học';
+  const hasActiveExtra = Array.isArray(st.extraPrograms)
+    ? st.extraPrograms.some((p: Doc) => !STUDENT_AUTO_LOCK.includes(p?.academicStatus || 'Đang học'))
+    : false;
+  const byStatus = STUDENT_AUTO_LOCK.includes(status) && !(status === 'Đã tốt nghiệp' && hasActiveExtra);
+  const manual = st.lockedManually !== undefined ? Boolean(st.lockedManually) : Boolean(st.isLocked && !byStatus);
+  return { locked: manual || byStatus, byStatus };
+}
+
+function isTeacherLocked(t: Doc): { locked: boolean; byStatus: boolean } {
+  const status = t.workStatus || 'Đang công tác';
+  const byStatus = TEACHER_AUTO_LOCK.includes(status);
+  const manual = t.lockedManually !== undefined ? Boolean(t.lockedManually) : Boolean(t.isLocked && !byStatus);
+  return { locked: manual || byStatus, byStatus };
+}
+
+function asciiWords(raw: string): string[] {
+  return (raw || '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .map((p) => p.replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+}
+
+function stripTeacherTitlePrefix(name: string): string {
+  return (name || '')
+    .trim()
+    .replace(/^(?:(?:GV\.|(?:PGS\.?\s*TS|GS\.?\s*TS|PGS|GS|ThS|TS|CN|KS)\.?)\s*)+/i, '')
+    .trim();
+}
+
+function resolveTeacherUsername(t: Doc, departments: Doc[]): string {
+  const explicit = String(t.username || '').trim().toLowerCase();
+  if (explicit) return explicit;
+  const nameSlug = asciiWords(stripTeacherTitlePrefix(t.name || '')).join('');
+  if (!nameSlug) return String(t.id || '').trim().toLowerCase();
+  const deptName = String(t.department || '').trim();
+  let deptSlug = '';
+  if (deptName) {
+    const matched = departments.find((d) => String(d.name || '').trim().toLowerCase() === deptName.toLowerCase());
+    if (matched?.code) deptSlug = asciiWords(matched.code).join('');
+    if (!deptSlug) {
+      const w = asciiWords(deptName);
+      deptSlug = w.length === 1 ? w[0] : w.map((x) => x[0]).join('');
     }
+  }
+  return deptSlug ? `${nameSlug}_${deptSlug}` : nameSlug;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const isSchoolEmail = (e: string) => /@(hpuni|dhhp)\.edu\.vn$/i.test((e || '').trim());
+
+function resolveRecoveryEmail(p: Doc): string {
+  const rec = String(p.recoveryEmail || '').trim();
+  if (rec) return rec;
+  const mail = String(p.email || '').trim();
+  return mail && !isSchoolEmail(mail) ? mail : '';
+}
+
+function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return email;
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (local.length <= 2) return `${local[0]}*@${domain}`;
+  const keep = local.length <= 4 ? 1 : 2;
+  return `${local.slice(0, keep)}${'*'.repeat(Math.max(3, local.length - keep - 1))}${local.slice(-1)}@${domain}`;
+}
+
+function passwordStrengthError(pw: string): string {
+  const missing: string[] = [];
+  if (pw.length < 8) missing.push('tối thiểu 8 ký tự');
+  if (!/[A-Z]/.test(pw)) missing.push('ít nhất 1 chữ hoa (A–Z)');
+  if (!/[a-z]/.test(pw)) missing.push('ít nhất 1 chữ thường (a–z)');
+  if (!/[0-9]/.test(pw)) missing.push('ít nhất 1 chữ số (0–9)');
+  if (!/[^\p{L}\p{N}\s]/u.test(pw)) missing.push('ít nhất 1 ký tự đặc biệt');
+  return missing.length ? `Mật khẩu chưa đủ mạnh. Còn thiếu: ${missing.join('; ')}.` : '';
+}
+
+const PERMISSIONS_BY_COLLECTION: Partial<Record<CollectionName, string[]>> = {
+  subAdmins: ['permissions'],
+};
+
+// =====================================================================
+// Làm sạch dữ liệu trước khi gửi về trình duyệt
+// =====================================================================
+function stripMeta(d: Doc): Doc {
+  const { updatedByUid, syncedAt, ...rest } = d;
+  return rest;
+}
+function withoutPassword(d: Doc): Doc {
+  const { password, ...rest } = stripMeta(d);
+  return rest;
+}
+function teacherPublic(t: Doc): Doc {
+  const { password, recoveryEmail, address, province, district, ward, streetDetail, dob, needsPasswordReset, needsProfileSetup, lockedManually, ...rest } =
+    stripMeta(t);
+  return rest;
+}
+function studentForLecturer(s: Doc): Doc {
+  const { password, recoveryEmail, address, province, district, ward, streetDetail, needsPasswordReset, needsProfileSetup, ...rest } =
+    stripMeta(s);
+  return rest;
+}
+
+// =====================================================================
+// Xác thực tài khoản đang đăng nhập
+// =====================================================================
+interface Actor {
+  session: Session;
+  doc: Doc | null; // hồ sơ SV / GV / quản trị viên phụ (null với quản trị gốc)
+  permissions: string[] | 'ALL';
+}
+
+async function loadActor(db: Db, session: Session): Promise<Actor> {
+  if (session.role === 'OFFICER') {
+    if (session.id === ROOT_ADMIN_ID) return { session, doc: null, permissions: 'ALL' };
+    const sa = await db.get('subAdmins', toDocId(session.id));
+    if (!sa || sa.isLocked) throw new HttpError(401, 'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.', 'SESSION_INVALID');
+    return { session, doc: sa, permissions: Array.isArray(sa.permissions) ? sa.permissions : [] };
+  }
+  const col = session.role === 'STUDENT' ? 'students' : 'teachers';
+  const doc = await db.get(col, toDocId(session.id));
+  if (!doc) throw new HttpError(401, 'Tài khoản không còn tồn tại. Vui lòng đăng nhập lại.', 'SESSION_INVALID');
+  const lock = session.role === 'STUDENT' ? isStudentLocked(doc) : isTeacherLocked(doc);
+  if (lock.locked) throw new HttpError(403, 'Tài khoản đang bị KHÓA. Vui lòng liên hệ Phòng đào tạo.', 'ACCOUNT_LOCKED');
+  return { session, doc, permissions: [] };
+}
+
+async function requireActor(db: Db, req: any): Promise<Actor> {
+  const session = readSession(req);
+  if (!session) throw new HttpError(401, 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'SESSION_INVALID');
+  return loadActor(db, session);
+}
+
+const hasPerm = (actor: Actor, perm: string) => actor.permissions === 'ALL' || actor.permissions.includes(perm);
+
+// =====================================================================
+// Đăng nhập
+// =====================================================================
+async function findLecturerByUsername(db: Db, username: string): Promise<{ teacher: Doc | null; byIdHint: Doc | null }> {
+  const clean = username.trim().toLowerCase();
+  const direct = await db.where('teachers', 'username', '==', clean);
+  if (direct.length > 0) return { teacher: direct[0], byIdHint: null };
+  const [all, departments] = await Promise.all([db.list('teachers'), db.list('departments')]);
+  const found = all.find((t) => resolveTeacherUsername(t, departments) === clean) || null;
+  const byIdHint = found ? null : all.find((t) => String(t.id || '').toLowerCase() === clean) || null;
+  if (byIdHint) byIdHint.__username = resolveTeacherUsername(byIdHint, departments);
+  return { teacher: found, byIdHint };
+}
+
+async function findStudentById(db: Db, rawId: string): Promise<Doc | null> {
+  const id = rawId.trim();
+  const direct = await db.get('students', toDocId(id));
+  if (direct) return direct;
+  const all = await db.list('students');
+  return all.find((s) => String(s.id || '').toLowerCase() === id.toLowerCase()) || null;
+}
+
+async function handleLogin(db: Db, body: Doc) {
+  const role = body.role as Role;
+  const username = String(body.username || '').trim();
+  const password = String(body.password || '');
+  if (!['STUDENT', 'LECTURER', 'OFFICER'].includes(role)) throw new HttpError(400, 'Vai trò đăng nhập không hợp lệ.');
+  if (!username) throw new HttpError(400, 'Vui lòng nhập mã tài khoản hoặc tên đăng nhập.');
+  if (!password) throw new HttpError(400, 'Vui lòng điền mật khẩu.');
+  if (username.length > 128 || password.length > 128) throw new HttpError(400, 'Thông tin đăng nhập không hợp lệ.');
+
+  if (role === 'STUDENT') {
+    const st = await findStudentById(db, username);
+    if (!st) throw new HttpError(404, 'Không tìm thấy mã sinh viên này trong cơ sở dữ liệu.');
+    const lock = isStudentLocked(st);
+    if (lock.locked) {
+      throw new HttpError(
+        403,
+        lock.byStatus && !st.lockedManually
+          ? `Tài khoản sinh viên đang bị KHÓA do trạng thái hồ sơ "${st.academicStatus}". Vui lòng liên hệ Phòng đào tạo!`
+          : 'Tài khoản sinh viên này hiện tại đang bị KHÓA. Vui lòng liên hệ Phòng đào tạo để làm việc!'
+      );
+    }
+    if (password !== (st.password || DEFAULT_USER_PASSWORD)) throw new HttpError(401, 'Mật khẩu sinh viên chưa chính xác.');
+    return { ok: true, token: signSession('STUDENT', st.id), role: 'STUDENT', id: st.id, displayName: st.name };
+  }
+
+  if (role === 'LECTURER') {
+    const { teacher, byIdHint } = await findLecturerByUsername(db, username);
+    if (!teacher) {
+      throw new HttpError(
+        404,
+        byIdHint
+          ? `Vui lòng đăng nhập bằng tên đăng nhập giảng viên (${byIdHint.__username}) thay cho mã giảng viên.`
+          : 'Không tìm thấy tên đăng nhập giảng viên này trong hệ thống.'
+      );
+    }
+    const lock = isTeacherLocked(teacher);
+    if (lock.locked) {
+      throw new HttpError(
+        403,
+        lock.byStatus && !teacher.lockedManually
+          ? `Tài khoản giảng viên đang bị KHÓA do trạng thái công tác "${teacher.workStatus}". Vui lòng liên hệ Phòng đào tạo!`
+          : 'Tài khoản giảng viên này hiện tại đang bị KHÓA. Vui lòng liên hệ ban lãnh đạo Khoa hoặc Phòng đào tạo!'
+      );
+    }
+    if (password !== (teacher.password || DEFAULT_USER_PASSWORD)) throw new HttpError(401, 'Mật khẩu giảng viên chưa chính xác.');
+    return { ok: true, token: signSession('LECTURER', teacher.id), role: 'LECTURER', id: teacher.id, displayName: teacher.name };
+  }
+
+  // OFFICER: quản trị gốc hoặc quản trị viên phụ
+  const adminUser = (process.env.ADMIN_USERNAME || 'admin').trim();
+  const adminPass = process.env.ADMIN_PASSWORD || '123456';
+  if (username === adminUser) {
+    if (password !== adminPass) throw new HttpError(401, 'Tài khoản cán bộ hoặc mật khẩu quản trị viên không hợp lệ.');
+    return { ok: true, token: signSession('OFFICER', ROOT_ADMIN_ID), role: 'OFFICER', id: ROOT_ADMIN_ID, displayName: 'Cán bộ đào tạo' };
+  }
+  const subAdmins = await db.list('subAdmins');
+  const sa = subAdmins.find((a) => String(a.username || '').toLowerCase() === username.toLowerCase());
+  if (!sa) throw new HttpError(401, 'Tài khoản cán bộ hoặc mật khẩu quản trị viên không hợp lệ.');
+  if (sa.isLocked) throw new HttpError(403, 'Tài khoản quản trị viên phụ này hiện đang bị KHÓA. Vui lòng liên hệ Quản trị viên cấp cao!');
+  if (password !== sa.password) throw new HttpError(401, 'Mật khẩu quản trị viên phụ chưa chính xác.');
+  return { ok: true, token: signSession('OFFICER', sa.id), role: 'OFFICER', id: sa.id, displayName: sa.fullName };
+}
+
+// =====================================================================
+// Đọc dữ liệu theo vai trò (toàn bộ hoặc chỉ phần thay đổi từ "since")
+// =====================================================================
+function lecturerTeaches(cls: Doc, teacherId: string) {
+  return cls.teacherId === teacherId || (Array.isArray(cls.teacherIds) && cls.teacherIds.includes(teacherId));
+}
+
+async function handleData(db: Db, actor: Actor, sinceRaw: unknown) {
+  const startedAt = Date.now();
+  const since = Number(sinceRaw);
+  const incremental = Number.isFinite(since) && since > 0;
+  const { role, id } = actor.session;
+
+  const fetchCol = (c: string) => (incremental ? db.changedSince(c, since) : db.list(c));
+  const result: Record<string, Doc[]> = {};
+
+  for (const c of PUBLIC_COLLECTIONS) result[c] = (await fetchCol(c)).map(stripMeta);
+
+  if (role === 'OFFICER') {
+    for (const c of ['students', 'teachers', 'subAdmins'] as const) result[c] = (await fetchCol(c)).map(withoutPassword);
+    for (const c of ['attendanceRecords', 'academicResults', 'faceRecognitionLogs'] as const) result[c] = (await fetchCol(c)).map(stripMeta);
+  } else if (role === 'LECTURER') {
+    const teachers = await fetchCol('teachers');
+    result.teachers = teachers.map((t) => (t.id === id ? withoutPassword(t) : teacherPublic(t)));
+    result.students = (await fetchCol('students')).map(studentForLecturer);
+    const myClasses = [
+      ...(await db.where('classes', 'teacherId', '==', id)),
+      ...(await db.where('classes', 'teacherIds', 'array-contains', id)),
+    ];
+    const myClassIds = new Set(myClasses.map((c) => c.id));
+    result.attendanceRecords = (await fetchCol('attendanceRecords')).filter((r) => myClassIds.has(r.classSectionId)).map(stripMeta);
+    result.faceRecognitionLogs = (await fetchCol('faceRecognitionLogs'))
+      .filter((r) => !r.classSectionId || myClassIds.has(r.classSectionId))
+      .map(stripMeta);
+    result.academicResults = (await fetchCol('academicResults')).map(stripMeta);
+    result.subAdmins = [];
+  } else {
+    // STUDENT: chỉ dữ liệu của chính mình
+    result.teachers = (await fetchCol('teachers')).map(teacherPublic);
+    if (incremental) {
+      result.students = (await db.changedSince('students', since)).filter((s) => s.id === id).map(withoutPassword);
+      result.attendanceRecords = (await db.changedSince('attendanceRecords', since)).filter((r) => r.studentId === id).map(stripMeta);
+      result.academicResults = (await db.changedSince('academicResults', since)).filter((r) => r.studentId === id).map(stripMeta);
+      result.faceRecognitionLogs = (await db.changedSince('faceRecognitionLogs', since)).filter((r) => r.studentId === id).map(stripMeta);
+    } else {
+      result.students = actor.doc ? [withoutPassword(actor.doc)] : [];
+      result.attendanceRecords = (await db.where('attendanceRecords', 'studentId', '==', id)).map(stripMeta);
+      result.academicResults = (await db.where('academicResults', 'studentId', '==', id)).map(stripMeta);
+      result.faceRecognitionLogs = (await db.where('faceRecognitionLogs', 'studentId', '==', id)).map(stripMeta);
+    }
+    result.subAdmins = [];
+  }
+
+  let deletions: Array<{ collection: string; id: string }> = [];
+  if (incremental) {
+    deletions = (await db.changedSince(DELETIONS_COLLECTION, since)).map((d) => ({ collection: d.collection, id: d.id }));
+  }
+
+  return {
+    ok: true,
+    incremental,
+    // lùi 15 giây để không bỏ sót bản ghi ghi đồng thời; dữ liệu trùng sẽ được ghép theo id
+    cursor: startedAt - 15000,
+    data: result,
+    deletions,
   };
+}
 
-  const handleUpdateAttendanceStatus = (
-    recId: string,
-    status: 'PRESENT' | 'ABSENT' | 'LATE',
-    isExcused?: boolean,
-    lateMinutes?: number
-  ) => {
-    const existing = attendanceRecords.find((r) => r.id === recId);
-    const updated: AttendanceRecord | null = existing
-      ? {
-          ...existing,
-          status,
-          isExcused: status === 'ABSENT' ? isExcused : undefined,
-          lateMinutes: status === 'LATE' ? lateMinutes : undefined,
-        }
-      : null;
+// =====================================================================
+// Ghi dữ liệu có kiểm tra quyền
+// =====================================================================
+const STUDENT_SELF_FIELDS = [
+  'phone', 'address', 'province', 'district', 'ward', 'streetDetail', 'recoveryEmail', 'avatarUrl',
+  'facialTemplateRegistered', 'facialRegisteredAt', 'facialCapturedImage', 'facialSampleImages', 'facialCollectionHistory',
+  'needsProfileSetup', 'enrolledClassIds',
+];
+const TEACHER_SELF_FIELDS = ['phone', 'address', 'province', 'district', 'ward', 'streetDetail', 'recoveryEmail', 'avatarUrl', 'needsProfileSetup'];
 
-    setAttendanceRecords((prev) =>
-      prev.map((r) => {
-        if (r.id === recId) {
-          return {
-            ...r,
-            status,
-            isExcused: status === 'ABSENT' ? isExcused : undefined,
-            lateMinutes: status === 'LATE' ? lateMinutes : undefined,
-          };
-        }
-        return r;
-      })
+function pickFields(src: Doc, fields: string[]): Doc {
+  const out: Doc = {};
+  for (const f of fields) if (Object.prototype.hasOwnProperty.call(src, f)) out[f] = src[f];
+  return out;
+}
+
+function validateRecoveryEmailIfPresent(patch: Doc) {
+  if (patch.recoveryEmail === undefined || patch.recoveryEmail === null || patch.recoveryEmail === '') return;
+  const e = String(patch.recoveryEmail).trim();
+  if (!EMAIL_RE.test(e) || isSchoolEmail(e) || e.length > 200) {
+    throw new HttpError(400, 'Gmail khôi phục mật khẩu không hợp lệ (phải là email cá nhân).');
+  }
+}
+
+async function writeDeletionMarker(db: Db, col: string, entityId: string) {
+  await db.set(DELETIONS_COLLECTION, toDocId(`${col}__${entityId}`), { collection: col, id: entityId });
+}
+
+async function handleSave(db: Db, actor: Actor, body: Doc) {
+  const col = String(body.collection || '') as CollectionName;
+  const entity = body.entity;
+  const previousId = typeof body.previousId === 'string' ? body.previousId : '';
+  if (!COLLECTIONS.includes(col)) throw new HttpError(400, 'Bảng dữ liệu không hợp lệ.');
+  if (!entity || typeof entity !== 'object' || Array.isArray(entity)) throw new HttpError(400, 'Dữ liệu gửi lên không hợp lệ.');
+  const entityId = String(entity.id || '').trim();
+  if (!entityId || entityId.length > 128) throw new HttpError(400, 'Thiếu mã định danh (id) của bản ghi.');
+  if (Buffer.byteLength(JSON.stringify(entity), 'utf8') > MAX_ENTITY_BYTES) {
+    throw new HttpError(413, 'Dữ liệu quá lớn (ảnh quá nặng?). Vui lòng dùng ảnh nhỏ hơn.');
+  }
+  const { role, id: actorId } = actor.session;
+  const docId = toDocId(entityId);
+  const existing = await db.get(col, docId);
+  const audit = { updatedByUid: `${role}:${actorId}` };
+
+  // ---------------- CÁN BỘ ĐÀO TẠO ----------------
+  if (role === 'OFFICER') {
+    const needed = PERMISSIONS_BY_COLLECTION[col];
+    if (needed && !needed.some((p) => hasPerm(actor, p))) {
+      throw new HttpError(403, 'Tài khoản của bạn không có quyền chỉnh sửa mục này.');
+    }
+    const renaming = previousId && previousId !== entityId;
+    const old = renaming ? await db.get(col, toDocId(previousId)) : null;
+    const data: Doc = { ...entity };
+
+    if (col === 'students' || col === 'teachers') {
+      const prior = existing || old;
+      if (prior) {
+        // Mật khẩu chỉ đổi qua chức năng "Đặt lại" hoặc do chính người dùng đổi
+        data.password = prior.password;
+        data.needsPasswordReset = prior.needsPasswordReset;
+      } else {
+        data.password = typeof entity.password === 'string' && entity.password ? entity.password : DEFAULT_USER_PASSWORD;
+        if (data.needsPasswordReset === undefined) data.needsPasswordReset = true;
+      }
+    } else if (col === 'subAdmins') {
+      const prior = existing || old;
+      const typed = typeof entity.password === 'string' ? entity.password.trim() : '';
+      data.password = typed || prior?.password || DEFAULT_SUBADMIN_PASSWORD;
+    }
+
+    await db.set(col, docId, { ...data, ...audit });
+    if (renaming && old && toDocId(previousId) !== docId) {
+      await db.del(col, toDocId(previousId));
+      await writeDeletionMarker(db, col, previousId);
+    }
+    return { ok: true };
+  }
+
+  // ---------------- SINH VIÊN ----------------
+  if (role === 'STUDENT') {
+    if (col === 'students') {
+      if (entityId !== actorId || !existing) throw new HttpError(403, 'Bạn chỉ được cập nhật hồ sơ của chính mình.');
+      const patch = pickFields(entity, STUDENT_SELF_FIELDS);
+      if (patch.needsProfileSetup !== undefined) patch.needsProfileSetup = existing.needsProfileSetup && patch.needsProfileSetup;
+      validateRecoveryEmailIfPresent(patch);
+      await db.update(col, docId, { ...patch, ...audit });
+      return { ok: true };
+    }
+    if (col === 'attendanceRecords' || col === 'faceRecognitionLogs') {
+      if (entity.studentId !== actorId || (existing && existing.studentId !== actorId)) {
+        throw new HttpError(403, 'Bạn chỉ được ghi dữ liệu điểm danh của chính mình.');
+      }
+      await db.set(col, docId, { ...entity, ...audit });
+      return { ok: true };
+    }
+    throw new HttpError(403, 'Bạn không có quyền chỉnh sửa mục này.');
+  }
+
+  // ---------------- GIẢNG VIÊN ----------------
+  if (col === 'teachers') {
+    if (entityId !== actorId || !existing) throw new HttpError(403, 'Bạn chỉ được cập nhật hồ sơ của chính mình.');
+    const patch = pickFields(entity, TEACHER_SELF_FIELDS);
+    if (patch.needsProfileSetup !== undefined) patch.needsProfileSetup = existing.needsProfileSetup && patch.needsProfileSetup;
+    validateRecoveryEmailIfPresent(patch);
+    await db.update(col, docId, { ...patch, ...audit });
+    return { ok: true };
+  }
+  if (col === 'classes') {
+    if (!existing || !lecturerTeaches(existing, actorId)) throw new HttpError(403, 'Bạn chỉ được cập nhật lớp học phần mình phụ trách.');
+    await db.set(col, docId, {
+      ...existing,
+      ...entity,
+      id: existing.id,
+      teacherId: existing.teacherId,
+      teacherIds: existing.teacherIds,
+      courseId: existing.courseId,
+      ...audit,
+    });
+    return { ok: true };
+  }
+  if (col === 'attendanceRecords' || col === 'faceRecognitionLogs') {
+    const classId = String(entity.classSectionId || existing?.classSectionId || '');
+    const cls = classId ? await db.get('classes', toDocId(classId)) : null;
+    if (col === 'attendanceRecords' && (!cls || !lecturerTeaches(cls, actorId))) {
+      throw new HttpError(403, 'Bạn chỉ được điểm danh lớp học phần mình phụ trách.');
+    }
+    if (col === 'faceRecognitionLogs' && cls && !lecturerTeaches(cls, actorId)) {
+      throw new HttpError(403, 'Bạn chỉ được ghi nhật ký lớp học phần mình phụ trách.');
+    }
+    await db.set(col, docId, { ...entity, ...audit });
+    return { ok: true };
+  }
+  if (col === 'academicResults') {
+    await db.set(col, docId, { ...entity, ...audit });
+    return { ok: true };
+  }
+  throw new HttpError(403, 'Bạn không có quyền chỉnh sửa mục này.');
+}
+
+async function handleDelete(db: Db, actor: Actor, body: Doc) {
+  const col = String(body.collection || '') as CollectionName;
+  const entityId = String(body.id || '').trim();
+  if (!COLLECTIONS.includes(col) || !entityId) throw new HttpError(400, 'Yêu cầu xóa không hợp lệ.');
+  if (actor.session.role !== 'OFFICER') throw new HttpError(403, 'Chỉ cán bộ đào tạo mới được xóa dữ liệu.');
+  const needed = PERMISSIONS_BY_COLLECTION[col];
+  if (needed && !needed.some((p) => hasPerm(actor, p))) throw new HttpError(403, 'Tài khoản của bạn không có quyền xóa mục này.');
+  await db.del(col, toDocId(entityId));
+  await writeDeletionMarker(db, col, entityId);
+  return { ok: true };
+}
+
+// =====================================================================
+// Mật khẩu: tự đổi, quản trị đặt lại, quên mật khẩu
+// =====================================================================
+async function handleChangePassword(db: Db, actor: Actor, body: Doc) {
+  const { role, id } = actor.session;
+  if (role === 'OFFICER') throw new HttpError(400, 'Tài khoản cán bộ không đổi mật khẩu tại đây.');
+  const col = role === 'STUDENT' ? 'students' : 'teachers';
+  const doc = actor.doc!;
+  const current = doc.password || DEFAULT_USER_PASSWORD;
+  const newPassword = String(body.newPassword || '');
+  const currentPassword = String(body.currentPassword || '');
+
+  // Lần kích hoạt đầu tiên (needsPasswordReset) không cần nhập lại mật khẩu cũ vì vừa đăng nhập xong
+  if (!doc.needsPasswordReset && currentPassword !== current) {
+    throw new HttpError(400, 'Mật khẩu hiện tại không đúng.', 'WRONG_CURRENT_PASSWORD');
+  }
+  const strength = passwordStrengthError(newPassword);
+  if (strength) throw new HttpError(400, strength);
+  if (newPassword === current || newPassword === DEFAULT_USER_PASSWORD) {
+    throw new HttpError(400, 'Mật khẩu mới không được trùng với mật khẩu mặc định/hiện tại.');
+  }
+  const patch: Doc = { password: newPassword, needsPasswordReset: false, updatedByUid: `${role}:${id}` };
+  if (body.recoveryEmail !== undefined && body.recoveryEmail !== '') {
+    patch.recoveryEmail = String(body.recoveryEmail).trim();
+    validateRecoveryEmailIfPresent(patch);
+  }
+  await db.update(col, toDocId(id), patch);
+  return { ok: true };
+}
+
+async function handleAdminResetPassword(db: Db, actor: Actor, body: Doc) {
+  if (actor.session.role !== 'OFFICER') throw new HttpError(403, 'Chỉ cán bộ đào tạo mới được đặt lại mật khẩu.');
+  const col = String(body.collection || '');
+  const targetId = String(body.id || '').trim();
+  const perm = col === 'students' ? 'profiles_students' : col === 'teachers' ? 'profiles_teachers' : col === 'subAdmins' ? 'permissions' : '';
+  if (!perm || !targetId) throw new HttpError(400, 'Yêu cầu đặt lại mật khẩu không hợp lệ.');
+  if (!hasPerm(actor, perm)) throw new HttpError(403, 'Tài khoản của bạn không có quyền đặt lại mật khẩu này.');
+  const docId = toDocId(targetId);
+  const existing = await db.get(col, docId);
+  if (!existing) throw new HttpError(404, 'Không tìm thấy tài khoản cần đặt lại mật khẩu.');
+  const newPassword = col === 'subAdmins' ? DEFAULT_SUBADMIN_PASSWORD : DEFAULT_USER_PASSWORD;
+  const patch: Doc = { password: newPassword, updatedByUid: `OFFICER:${actor.session.id}` };
+  if (col !== 'subAdmins') patch.needsPasswordReset = true;
+  await db.update(col, docId, patch);
+  return { ok: true, password: newPassword };
+}
+
+/** Nhập dữ liệu hàng loạt (chỉ quản trị gốc) — dùng cho trang chuyển dữ liệu từ project cũ. */
+async function handleAdminImport(db: Db, actor: Actor, body: Doc) {
+  if (actor.session.role !== 'OFFICER' || actor.session.id !== ROOT_ADMIN_ID) {
+    throw new HttpError(403, 'Chỉ quản trị viên gốc mới được nhập dữ liệu.');
+  }
+  const col = String(body.collection || '') as CollectionName;
+  const docs = Array.isArray(body.docs) ? body.docs : null;
+  if (!COLLECTIONS.includes(col) || !docs) throw new HttpError(400, 'Dữ liệu nhập không hợp lệ.');
+  if (docs.length > 200) throw new HttpError(400, 'Mỗi lần chỉ nhập tối đa 200 bản ghi.');
+  const overwrite = body.overwrite !== false;
+  let written = 0;
+  let skipped = 0;
+  for (const raw of docs) {
+    if (!raw || typeof raw !== 'object' || !String(raw.id || '').trim()) {
+      skipped += 1;
+      continue;
+    }
+    const { updatedByUid, syncedAt, ...clean } = raw as Doc;
+    const docId = toDocId(String(clean.id));
+    if (!overwrite && (await db.get(col, docId))) {
+      skipped += 1;
+      continue;
+    }
+    await db.set(col, docId, { ...clean, updatedByUid: 'IMPORT' });
+    written += 1;
+  }
+  return { ok: true, written, skipped };
+}
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+function checkRateLimit(key: string, max = 5, windowMs = 10 * 60 * 1000): boolean {
+  const now = Date.now();
+  const b = rateBuckets.get(key);
+  if (!b || now > b.resetAt) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (b.count >= max) return false;
+  b.count += 1;
+  return true;
+}
+
+const escapeHtml = (v: string) =>
+  v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+function getClientIp(req: any): string {
+  const fwd = String(req.headers?.['x-forwarded-for'] || '');
+  if (fwd) return fwd.split(',')[0].trim();
+  return req.ip || req.socket?.remoteAddress || 'local';
+}
+
+async function handleForgotPassword(db: Db, req: any, body: Doc) {
+  const role = body.role === 'STUDENT' || body.role === 'LECTURER' ? body.role : '';
+  const username = String(body.username || '').trim();
+  if (!role || !username || username.length > 128) throw new HttpError(400, 'Vui lòng điền mã sinh viên hoặc tên đăng nhập / mã giảng viên.');
+  if (!checkRateLimit(`${getClientIp(req)}:${username.toUpperCase()}`)) {
+    throw new HttpError(429, 'Bạn đã gửi quá nhiều yêu cầu khôi phục mật khẩu. Vui lòng thử lại sau 10 phút.');
+  }
+
+  let account: Doc | null = null;
+  if (role === 'STUDENT') {
+    account = await findStudentById(db, username);
+    if (!account) throw new HttpError(404, 'Không tìm thấy tài khoản sinh viên này trong cơ sở dữ liệu!');
+  } else {
+    const { teacher, byIdHint } = await findLecturerByUsername(db, username);
+    account = teacher || byIdHint;
+    if (!account) throw new HttpError(404, 'Không tìm thấy tài khoản giảng viên này trên hệ thống!');
+  }
+
+  const email = resolveRecoveryEmail(account);
+  if (!email || !EMAIL_RE.test(email) || isSchoolEmail(email)) {
+    throw new HttpError(
+      400,
+      'Tài khoản này chưa đăng ký Gmail khôi phục mật khẩu hợp lệ. Vui lòng cập nhật Gmail khôi phục trong hồ sơ cá nhân hoặc liên hệ Phòng đào tạo.'
     );
+  }
 
-    if (updated && isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('attendanceRecords', updated);
-    }
-  };
-
-  const handleUpdateStudent = (updatedStudent: Student, previousId?: string) => {
-    const normalized = normalizeStudentLock(normalizeStudentProfile(updatedStudent));
-    const targetOldId = previousId || normalized.id;
-    const isIdChanged = Boolean(previousId && previousId !== normalized.id);
-
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === targetOldId) {
-          return normalized;
-        }
-        return s;
-      })
+  const smtpHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+  const smtpPort = Number(process.env.SMTP_PORT || 465);
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const rawPass = process.env.SMTP_PASS || '';
+  const smtpPass = smtpHost.toLowerCase().includes('gmail') ? rawPass.replace(/\s+/g, '') : rawPass.trim();
+  const smtpFrom = (process.env.SMTP_FROM || smtpUser).trim();
+  if (!smtpUser || !smtpPass) {
+    throw new HttpError(
+      503,
+      'Hệ thống chưa cấu hình tài khoản Gmail gửi thư (SMTP_USER / SMTP_PASS). Vui lòng liên hệ quản trị viên.',
+      'SMTP_NOT_CONFIGURED'
     );
+  }
 
-    if (isIdChanged && previousId) {
-      if (selectedStudentId === previousId) {
-        setSelectedStudentId(normalized.id);
-      }
-      const affectedAttendance = attendanceRecords
-        .filter((r) => r.studentId === previousId)
-        .map((r) => ({ ...r, studentId: normalized.id }));
-      const affectedResults = academicResults
-        .filter((ar) => ar.studentId === previousId)
-        .map((ar) => ({ ...ar, studentId: normalized.id }));
-      const affectedFaceLogs = faceRecognitionLogs
-        .filter((fl) => fl.studentId === previousId)
-        .map((fl) => ({ ...fl, studentId: normalized.id }));
-
-      if (affectedAttendance.length > 0) {
-        setAttendanceRecords((prev) =>
-          prev.map((r) => (r.studentId === previousId ? { ...r, studentId: normalized.id } : r))
-        );
-      }
-      if (affectedResults.length > 0) {
-        setAcademicResults((prev) =>
-          prev.map((ar) => (ar.studentId === previousId ? { ...ar, studentId: normalized.id } : ar))
-        );
-      }
-      if (affectedFaceLogs.length > 0) {
-        setFaceRecognitionLogs((prev) =>
-          prev.map((fl) => (fl.studentId === previousId ? { ...fl, studentId: normalized.id } : fl))
-        );
-      }
-
-      if (isAuthorizedFirebaseSession) {
-        // Máy chủ tự chuyển dữ liệu (kể cả mật khẩu) sang mã mới rồi xóa bản ghi mã cũ
-        void saveEntityToFirestore('students', normalized, previousId);
-        affectedAttendance.forEach((r) => void saveEntityToFirestore('attendanceRecords', r));
-        affectedResults.forEach((ar) => void saveEntityToFirestore('academicResults', ar));
-        affectedFaceLogs.forEach((fl) => void saveEntityToFirestore('faceRecognitionLogs', fl));
-      }
-      return;
-    }
-
-    if (isAuthorizedFirebaseSession) {
-      void saveEntityToFirestore('students', normalized);
-    }
+  const accountId = String(account.id);
+  const accountName = String(account.name || accountId);
+  const password = String(account.password || DEFAULT_USER_PASSWORD);
+  const roleLabel = role === 'STUDENT' ? 'Sinh viên' : 'Giảng viên';
+  const mailOptions = {
+    from: `"eHPUni Attendance Portal" <${smtpFrom}>`,
+    to: email,
+    subject: `[eHPUni] Khôi phục mật khẩu tài khoản ${accountId}`,
+    text: [
+      `Xin chào ${accountName},`,
+      '',
+      `Hệ thống eHPUni đã nhận được yêu cầu khôi phục mật khẩu cho tài khoản ${roleLabel} (${accountId}).`,
+      '',
+      `Mật khẩu hiện tại của bạn là: ${password}`,
+      '',
+      'Vui lòng đăng nhập và đổi mật khẩu mới để đảm bảo an toàn tài khoản.',
+    ].join('\n'),
+    html: `
+      <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; background: #ffffff;">
+        <div style="background: #1e3a8a; color: #ffffff; padding: 20px 24px;">
+          <h2 style="margin: 0; font-size: 16px;">TRƯỜNG ĐẠI HỌC HẢI PHÒNG — eHPUni</h2>
+          <p style="margin: 4px 0 0; font-size: 12px; color: #bfdbfe;">Thông báo khôi phục mật khẩu tài khoản</p>
+        </div>
+        <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+          <p style="margin-top: 0;">Xin chào <strong>${escapeHtml(accountName)}</strong>,</p>
+          <p>Hệ thống đã nhận yêu cầu xem lại mật khẩu cho tài khoản <strong>${roleLabel}</strong> mã số <strong>${escapeHtml(accountId)}</strong>.</p>
+          <div style="margin: 18px 0; padding: 14px 18px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px;">
+            <div style="font-size: 12px; color: #64748b; text-transform: uppercase; font-weight: bold;">Mật khẩu tài khoản hiện tại</div>
+            <div style="margin-top: 6px; font-family: monospace; font-size: 18px; font-weight: bold; color: #0f172a;">${escapeHtml(password)}</div>
+          </div>
+          <p style="font-size: 12px; color: #64748b; margin-bottom: 0;">Vì lý do bảo mật, bạn nên đăng nhập và thay đổi mật khẩu nếu phát hiện truy cập bất thường.</p>
+        </div>
+      </div>`,
   };
 
-  return (
-    <div className="bg-slate-50 min-h-screen text-slate-900">
-      <main className="min-h-screen">
-        {isLoggedIn && !serverDataReady ? (
-          <div className="min-h-screen flex items-center justify-center p-6">
-            <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-8 max-w-sm w-full text-center space-y-3">
-              {serverError ? (
-                <>
-                  <AlertTriangle className="h-8 w-8 text-amber-500 mx-auto" />
-                  <p className="text-sm font-bold text-slate-900">Không tải được dữ liệu</p>
-                  <p className="text-xs text-slate-600">{serverError}</p>
-                  <div className="flex justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => window.location.reload()}
-                      className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Thử lại
-                    </button>
-                    <button
-                      type="button"
-                      onClick={performLogout}
-                      className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
-                    >
-                      Đăng xuất
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="h-8 w-8 mx-auto rounded-full border-4 border-blue-200 border-t-blue-600 animate-spin" />
-                  <p className="text-sm font-bold text-slate-900">Đang tải dữ liệu...</p>
-                </>
-              )}
-            </div>
-          </div>
-        ) : !isLoggedIn || (activeRole === 'STUDENT' && !currentStudentObj) || (activeRole === 'LECTURER' && !currentTeacherObj) ? (
-          <LoginScreen
-            students={students}
-            teachers={teachers}
-            departments={departments}
-            subAdmins={subAdmins}
-            onLoginSuccess={handleLoginSuccess}
-          />
-        ) : (
-          <>
-            {activeRole === 'STUDENT' && currentStudentObj && (
-              <StudentPortal
-                student={currentStudentObj}
-                classes={classes}
-                teachers={teachers}
-                departments={departments}
-                rooms={rooms}
-                academicResults={academicResults}
-                attendanceRecords={attendanceRecords}
-                onAddAttendance={handleAddAttendance}
-                onUpdateStudent={handleUpdateStudent}
-                onLogFaceRecognition={handleLogFaceRecognition}
-                simulatedDeviceCamera={simulatedDeviceCamera}
-                onLogout={() => setShowLogoutConfirm(true)}
-              />
-            )}
+  if (process.env.EHPUNI_MEMORY_DB === '1' && process.env.EHPUNI_FAKE_MAIL === '1') {
+    return { ok: true, maskedEmail: maskEmail(email), accountId };
+  }
 
-            {activeRole === 'LECTURER' && currentTeacherObj && (
-              <LecturerPortal
-                teacher={currentTeacherObj}
-                departments={departments}
-                classes={classes}
-                courses={courses}
-                rooms={rooms}
-                students={students}
-                attendanceRecords={attendanceRecords}
-                onUpdateAttendanceStatus={handleUpdateAttendanceStatus}
-                onAddManualAttendance={handleAddAttendance}
-                onUpdateTeacher={handleEditTeacher}
-                onUpdateClass={handleEditClass}
-                onLogout={() => setShowLogoutConfirm(true)}
-              />
-            )}
+  const createMailer = (port: number, secure: boolean) =>
+    nodemailer.createTransport({
+      host: smtpHost,
+      port,
+      secure,
+      requireTLS: !secure,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+      auth: { user: smtpUser, pass: smtpPass },
+    });
+  try {
+    try {
+      await createMailer(smtpPort, smtpPort === 465).sendMail(mailOptions);
+    } catch (primaryErr: any) {
+      const code = primaryErr?.code || '';
+      if (!(smtpPort === 465 && ['ECONNECTION', 'ETIMEDOUT', 'ESOCKET', 'ECONNREFUSED'].includes(code))) throw primaryErr;
+      await createMailer(587, false).sendMail(mailOptions);
+    }
+  } catch (err: any) {
+    console.error('[forgot-password] Send email failed:', err?.code || 'UNKNOWN', err?.responseCode || '');
+    if (err?.code === 'EAUTH' || err?.responseCode === 535 || err?.responseCode === 534) {
+      throw new HttpError(502, 'Xác thực Gmail SMTP thất bại. Vui lòng kiểm tra lại SMTP_USER và App Password.', 'SMTP_AUTH_FAILED');
+    }
+    throw new HttpError(502, 'Không thể gửi email tới Gmail vào lúc này. Vui lòng thử lại sau.', 'SMTP_SEND_FAILED');
+  }
+  return { ok: true, maskedEmail: maskEmail(email), accountId };
+}
 
-            {activeRole === 'OFFICER' && (
-              <OfficerPortal
-                students={students}
-                teachers={teachers}
-                classes={classes}
-                courses={courses}
-                departments={departments}
-                adminClasses={adminClasses}
-                onAddAdminClass={handleAddAdminClass}
-                onUpdateAdminClass={handleUpdateAdminClass}
-                onDeleteAdminClass={handleDeleteAdminClass}
-                subAdmins={subAdmins}
-                onAddSubAdmin={handleAddSubAdmin}
-                onUpdateSubAdmin={handleUpdateSubAdmin}
-                onDeleteSubAdmin={handleDeleteSubAdmin}
-                currentOfficerId={selectedOfficerId}
-                onAddDepartment={handleAddDepartment}
-                onUpdateDepartment={handleUpdateDepartment}
-                onDeleteDepartment={handleDeleteDepartment}
-                faceRecognitionLogs={faceRecognitionLogs}
-                onLogFaceRecognition={handleLogFaceRecognition}
-                onAddCourse={handleAddCourse}
-                onUpdateCourse={handleUpdateCourse}
-                onDeleteCourse={handleDeleteCourse}
-                attendanceRecords={attendanceRecords}
-                rooms={rooms}
-                onAddRoom={handleAddRoom}
-                onUpdateRoom={handleUpdateRoom}
-                onDeleteRoom={handleDeleteRoom}
-                onRegisterFace={handleRegisterFace}
-                onDeleteFacePattern={handleDeleteFacePattern}
-                onAddStudent={handleAddStudent}
-                onUpdateStudent={handleUpdateStudent}
-                onDeleteStudent={handleDeleteStudent}
-                onAddTeacher={handleAddTeacher}
-                onUpdateTeacher={handleEditTeacher}
-                onDeleteTeacher={handleDeleteTeacher}
-                onAddClass={handleAddClass}
-                onUpdateClass={handleEditClass}
-                onDeleteClass={handleDeleteClass}
-                onLogout={() => setShowLogoutConfirm(true)}
-              />
-            )}
-          </>
-        )}
-      </main>
+// =====================================================================
+// Bộ định tuyến
+// =====================================================================
+function parseBody(raw: unknown): Doc {
+  if (raw && typeof raw === 'object' && !Buffer.isBuffer(raw)) return raw as Doc;
+  const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : typeof raw === 'string' ? raw : '';
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
-      {syncErrorToast && (
-        <div className="fixed bottom-4 right-4 z-[60] max-w-sm bg-red-600 text-white text-xs font-semibold px-4 py-3 rounded-xl shadow-lg flex items-start gap-2">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-          <span>{syncErrorToast}</span>
-        </div>
-      )}
+function resolveRoute(req: any): string {
+  const q = req.query?.path;
+  const fromQuery = Array.isArray(q) ? q.join('/') : typeof q === 'string' ? q : '';
+  if (fromQuery) return fromQuery.replace(/^\/+|\/+$/g, '');
+  const url = String(req.originalUrl || req.url || '');
+  const pathname = url.split('?')[0];
+  return pathname.replace(/^\/?api\/?/, '').replace(/^router\/?/, '').replace(/^\/+|\/+$/g, '');
+}
 
-      {/* Logout Confirmation Modal */}
-      {showLogoutConfirm && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowLogoutConfirm(false)}
-        >
-          <div
-            className="bg-white border border-slate-200 rounded-2xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-slate-800"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-red-50 text-red-600 shrink-0">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-extrabold text-slate-900">Xác nhận đăng xuất</h3>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Bạn có chắc chắn muốn đăng xuất khỏi hệ thống?
-                </p>
-              </div>
-            </div>
+function getQueryParam(req: any, name: string): string {
+  if (req.query && typeof req.query[name] === 'string') return req.query[name];
+  try {
+    return new URL(String(req.originalUrl || req.url || ''), 'http://localhost').searchParams.get(name) || '';
+  } catch {
+    return '';
+  }
+}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setShowLogoutConfirm(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLogoutConfirm(false);
-                  performLogout();
-                }}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-bold text-white cursor-pointer"
-              >
-                Đăng xuất
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+export default async function handler(req: any, res: any) {
+  res.setHeader('Cache-Control', 'no-store');
+  const route = resolveRoute(req);
+  const method = String(req.method || 'GET').toUpperCase();
+  try {
+    const body = method === 'POST' ? parseBody(req.body) : {};
+
+    if (route === 'health') {
+      return res.status(200).json({ ok: true, firebaseConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT) || process.env.EHPUNI_MEMORY_DB === '1' });
+    }
+    if (method !== 'POST' && method !== 'GET') throw new HttpError(405, 'Method Not Allowed');
+
+    const db = await getDb();
+
+    if (route === 'auth/login' && method === 'POST') return res.status(200).json(await handleLogin(db, body));
+    if (route === 'auth/forgot-password' && method === 'POST') return res.status(200).json(await handleForgotPassword(db, req, body));
+
+    const actor = await requireActor(db, req);
+    if (route === 'auth/me') return res.status(200).json({ ok: true, role: actor.session.role, id: actor.session.id });
+    if (route === 'data' && method === 'GET') return res.status(200).json(await handleData(db, actor, getQueryParam(req, 'since')));
+    if (route === 'data/save' && method === 'POST') return res.status(200).json(await handleSave(db, actor, body));
+    if (route === 'data/delete' && method === 'POST') return res.status(200).json(await handleDelete(db, actor, body));
+    if (route === 'auth/change-password' && method === 'POST') return res.status(200).json(await handleChangePassword(db, actor, body));
+    if (route === 'admin/import' && method === 'POST') return res.status(200).json(await handleAdminImport(db, actor, body));
+    if (route === 'admin/reset-password' && method === 'POST') return res.status(200).json(await handleAdminResetPassword(db, actor, body));
+
+    throw new HttpError(404, `Không tìm thấy API: /api/${route}`);
+  } catch (err: any) {
+    if (err instanceof HttpError) {
+      return res.status(err.status).json({ ok: false, message: err.message, code: err.code });
+    }
+    console.error('[api/router] Unexpected error:', err);
+    return res.status(500).json({ ok: false, message: 'Máy chủ gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.', code: 'SERVER_ERROR' });
+  }
 }

@@ -11,6 +11,15 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        // Trang chính + trang chuyển dữ liệu Firebase (migrate.html, chỉ admin gốc dùng được)
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          migrate: path.resolve(__dirname, 'migrate.html'),
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify, file watching is disabled to prevent flickering during agent edits.

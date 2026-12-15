@@ -26,7 +26,7 @@ function getArgValue(flag: string): string | undefined {
 
 const cliPort = Number(getArgValue('--port'));
 const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
-const HOST = getArgValue('--host') || '0.0.0.0';
+const HOST = getArgValue('--host') || 'localhost';
 const FACE_SERVER_PORT = Number(process.env.FACE_SERVER_PORT || 8787);
 
 function proxyToFaceServer(req: express.Request, res: express.Response) {
