@@ -332,10 +332,10 @@ export default function LoginScreen({
             <div className="space-y-1">
               <label htmlFor="username" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                 {role === 'STUDENT'
-                  ? 'Mã số sinh viên (12 chữ số)'
+                  ? 'Mã sinh viên'
                   : role === 'LECTURER'
-                  ? 'Tên đăng nhập giảng viên (họ tên_khoa)'
-                  : 'Mã số cán bộ (QTV)'}
+                  ? 'Tên đăng nhập giảng viên'
+                  : 'Tên đăng nhập cán bộ (QTV)'}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -353,7 +353,7 @@ export default function LoginScreen({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={
                     role === 'STUDENT'
-                      ? 'Nhập tên đăng nhập'
+                      ? 'Nhập mã sinh viên'
                       : role === 'LECTURER'
                       ? 'Nhập tên đăng nhập'
                       : 'Nhập tên đăng nhập'
