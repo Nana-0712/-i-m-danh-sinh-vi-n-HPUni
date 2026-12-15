@@ -2002,7 +2002,7 @@ export default function ProfileDirectorySection({
                 />
                 {isViewOnly ? (
                   <div className="space-y-1 max-w-md">
-                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên (Chỉ xem)</div>
+                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên</div>
                     <p className="text-[11px] text-slate-500">
                       {detailTeacher.avatarUrl
                         ? 'Ảnh thẻ do giảng viên tự cung cấp trên tài khoản cá nhân.'

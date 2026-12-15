@@ -468,8 +468,8 @@ export default function LoginScreen({
                       required
                       placeholder={
                         forgotRole === 'STUDENT'
-                          ? 'VD: 202600000001'
-                          : 'VD: nguyenkhanhlinh_cntt hoặc 1001'
+                          ? 'Điền thông tin'
+                          : 'Điền thông tin'
                       }
                       value={forgotUsername}
                       onChange={(e) => setForgotUsername(e.target.value)}
