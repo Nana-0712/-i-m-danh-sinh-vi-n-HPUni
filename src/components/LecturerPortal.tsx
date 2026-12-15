@@ -15,6 +15,7 @@ import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
 import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
+import { isAttendanceFinalized, getCheckInStatus, resolveAttendanceConclusion } from '../lib/attendanceFinal.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
 import { formatTeacherNameWithTitle } from '../lib/accountLock.ts';
 import {
@@ -118,7 +119,8 @@ export default function LecturerPortal({
 
   // Filter attendance logs matching the current lecturer's classes
   const lecturerClassIds = myClasses.map(c => c.id);
-  const myAttendanceRecords = attendanceRecords.filter(r => lecturerClassIds.includes(r.classSectionId));
+  // Nhật ký / thống kê chỉ tính các buổi đã CHỐT số liệu
+  const myAttendanceRecords = attendanceRecords.filter(r => lecturerClassIds.includes(r.classSectionId) && isAttendanceFinalized(r));
   /*
   if (!activeClassDetails && myClasses.length === 0) {
   return (
@@ -159,6 +161,9 @@ export default function LecturerPortal({
   // Danh dau "co phep" cho tung sinh vien trong bang tong hop kiem duyet
   const [excusedMarkMap, setExcusedMarkMap] = useState<Record<string, boolean>>({});
   const [endClassSavingMsg, setEndClassSavingMsg] = useState('');
+  // Bảng tổng hợp kiểm diện: lọc sinh viên chưa điểm danh đầu giờ + phóng to ảnh điểm danh khuôn mặt
+  const [onlyNotCheckedIn, setOnlyNotCheckedIn] = useState(false);
+  const [zoomPhoto, setZoomPhoto] = useState<{ url: string; name: string; id: string; time: string } | null>(null);
   const syncedClassKeyRef = useRef('');
   const autoFinalizedSessionKeysRef = useRef<Set<string>>(new Set());
 
@@ -337,85 +342,39 @@ export default function LecturerPortal({
       const todayLogs = attendanceRecords.filter(r => r.studentId === stu.id && r.classSectionId === activeClassDetails.id);
       const todayRec = todayLogs.find(r => r.sessionDate === todayStr || new Date(r.timestamp).toISOString().split('T')[0] === todayStr);
 
-      if (todayRec) {
-        const preservedCheckIn: 'PRESENT' | 'LATE' | 'ABSENT' =
-          todayRec.checkInStatus || (todayRec.status as 'PRESENT' | 'LATE' | 'ABSENT');
+      const checkIn = getCheckInStatus(todayRec);
+      const checkInExcused = Boolean(todayRec && checkIn === 'ABSENT' && todayRec.isExcused);
+      const result = resolveAttendanceConclusion(checkIn, checkInExcused, isChecked);
 
-        if (!isChecked) {
-          onAddManualAttendance({
-            ...todayRec,
-            status: 'ABSENT',
-            checkInStatus: preservedCheckIn,
-            checkOutStatus: 'ABSENT',
-            isExcused: todayRec.status === 'ABSENT' ? Boolean(todayRec.isExcused) : false,
-            lateMinutes: undefined,
-            sessionDate: todayStr,
-          });
-        } else if (todayRec.status === 'ABSENT') {
-          const checkTime = todayRec.timestamp ? new Date(todayRec.timestamp) : new Date();
-          const lateMins = todaySession
-            ? calculateLateMinutes(todaySession.date, todaySession.timeSlot, checkTime)
-            : 0;
-          const isLateNow = (lateMins ?? 0) > 0;
-          onAddManualAttendance({
-            ...todayRec,
-            status: isLateNow ? 'LATE' : 'PRESENT',
-            lateMinutes: isLateNow ? (lateMins ?? 0) : undefined,
-            isExcused: undefined,
-            checkInStatus: preservedCheckIn,
-            checkOutStatus: 'PRESENT',
-            sessionDate: todayStr,
-          });
-        } else {
-          onAddManualAttendance({
-            ...todayRec,
-            checkInStatus: preservedCheckIn,
-            checkOutStatus: 'PRESENT',
-            sessionDate: todayStr,
-          });
-        }
+      if (todayRec) {
+        onAddManualAttendance({
+          ...todayRec,
+          status: result.status,
+          isExcused: result.status === 'ABSENT' ? result.isExcused : undefined,
+          lateMinutes: result.status === 'LATE' ? (todayRec.lateMinutes ?? 0) : undefined,
+          checkInStatus: checkIn ?? 'ABSENT',
+          checkOutStatus,
+          sessionDate: todayStr,
+          finalized: true,
+        });
       } else {
-        if (isChecked) {
-          const clickTime = new Date();
-          const lateMins = todaySession
-            ? calculateLateMinutes(todaySession.date, todaySession.timeSlot, clickTime)
-            : 0;
-          const isLateNow = (lateMins ?? 0) > 0;
-          const finalStatus: 'PRESENT' | 'LATE' = isLateNow ? 'LATE' : 'PRESENT';
-          onAddManualAttendance({
-            id: `ATT_END_PRES_${Date.now().toString().slice(-4)}_${stu.id}`,
-            studentId: stu.id,
-            classSectionId: activeClassDetails.id,
-            timestamp: clickTime.toISOString(),
-            status: finalStatus,
-            lateMinutes: isLateNow ? (lateMins ?? 0) : undefined,
-            checkInStatus: finalStatus,
-            checkOutStatus: 'PRESENT',
-            verifiedMethod: 'MANUAL_LECTURER',
-            latitude: 0,
-            longitude: 0,
-            distanceMetres: 0,
-            photoCaptured: '',
-            sessionDate: todayStr
-          });
-        } else {
-          onAddManualAttendance({
-            id: `ATT_END_ABS_${Date.now().toString().slice(-4)}_${stu.id}`,
-            studentId: stu.id,
-            classSectionId: activeClassDetails.id,
-            timestamp: new Date().toISOString(),
-            status: 'ABSENT',
-            isExcused: false,
-            checkInStatus: 'ABSENT',
-            checkOutStatus: 'ABSENT',
-            verifiedMethod: 'MANUAL_LECTURER',
-            latitude: 0,
-            longitude: 0,
-            distanceMetres: 0,
-            photoCaptured: '',
-            sessionDate: todayStr
-          });
-        }
+        onAddManualAttendance({
+          id: `ATT_END_ABS_${Date.now().toString().slice(-4)}_${stu.id}`,
+          studentId: stu.id,
+          classSectionId: activeClassDetails.id,
+          timestamp: new Date().toISOString(),
+          status: 'ABSENT',
+          isExcused: false,
+          checkInStatus: 'ABSENT',
+          checkOutStatus,
+          verifiedMethod: 'MANUAL_LECTURER',
+          latitude: 0,
+          longitude: 0,
+          distanceMetres: 0,
+          photoCaptured: '',
+          sessionDate: todayStr,
+          finalized: true,
+        });
       }
     });
 
@@ -451,6 +410,10 @@ export default function LecturerPortal({
   }, [activeClassDetails?.id, todaySessionOfActiveClass?.id, todaySessionOfActiveClass?.status, nowTick]);
 
   // INTERCEPT: FIRST TIME LOGIN PASSWORD RESET & PROFILE SETUP WIZARD FOR LECTURERS
+  // Lý lịch cá nhân BẮT BUỘC khi kích hoạt. Khi admin chỉ đặt lại mật khẩu cho người đã có lý lịch
+  // -> chỉ cần đặt lại mật khẩu + Gmail (không hiện bước lý lịch).
+  const profileIncomplete = !(teacher.phone || '').trim() || !(teacher.address || '').trim();
+  const mustSetupProfile = Boolean(teacher.needsProfileSetup || (teacher.needsPasswordReset && profileIncomplete));
   if (teacher.needsPasswordReset || teacher.needsProfileSetup) {
     const handleWizPassSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -494,11 +457,12 @@ export default function LecturerPortal({
           ...teacher,
           email: schoolEmail,
           recoveryEmail: cleanRecovery,
-          needsPasswordReset: false
+          needsPasswordReset: false,
+          needsProfileSetup: mustSetupProfile
         });
       }
 
-      if (teacher.needsProfileSetup) {
+      if (mustSetupProfile) {
         setWizStep(2);
       }
     };
@@ -713,7 +677,7 @@ export default function LecturerPortal({
             <form onSubmit={handleWizProfileSubmit} noValidate className="space-y-4 text-xs text-slate-300">
               <div className="bg-slate-900/60 p-4 border border-slate-800/60 rounded-2xl space-y-1">
                 <h3 className="font-bold text-slate-200">Khai báo hồ sơ lý lịch Giảng Viên</h3>
-                <p className="text-slate-400 text-[11px]">Vui lòng điền số điện thoại và địa chỉ liên hệ trước khi bấm Hoàn Tất Khai Báo (hoặc chọn Bỏ qua để thiết lập sau).</p>
+                <p className="text-slate-400 text-[11px]">Vui lòng điền số điện thoại và địa chỉ liên hệ trước khi bấm Hoàn Tất Khai Báo (bắt buộc).</p>
               </div>
 
               {wizProfileErr && (
@@ -851,22 +815,7 @@ export default function LecturerPortal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-900">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onUpdateTeacher) {
-                      onUpdateTeacher({
-                        ...teacher,
-                        needsProfileSetup: false
-                      });
-                    }
-                  }}
-                  className="py-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 text-xs font-semibold rounded-xl active:scale-95 transition-all text-center block cursor-pointer"
-                >
-                  Bỏ qua (Thiết lập sau)
-                </button>
-
+              <div className="grid grid-cols-1 gap-4 pt-4 border-t border-slate-900">
                 <button
                   type="submit"
                   className="py-2.5 bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold rounded-xl shadow-md cursor-pointer transition active:scale-95 text-center"
@@ -1204,21 +1153,30 @@ export default function LecturerPortal({
                                 new Date(r.timestamp).toISOString().split('T')[0] === todayStr
                             );
                             onAddManualAttendance({
-                              id: `ATT_ALL_${Date.now().toString().slice(-4)}_${stu.id}`,
                               studentId: stu.id,
                               classSectionId: activeClassDetails.id,
                               timestamp: nowIso,
-                              status: 'PRESENT',
-                              checkInStatus: 'PRESENT',
+                              ...(todayRec && getCheckInStatus(todayRec) && getCheckInStatus(todayRec) !== 'ABSENT'
+                                ? {
+                                    // Giữ nguyên kết quả đầu giờ đã có (có mặt / đến muộn, ảnh khuôn mặt)
+                                    ...todayRec,
+                                    checkInStatus: getCheckInStatus(todayRec)!,
+                                  }
+                                : {
+                                    status: 'PRESENT' as const,
+                                    checkInStatus: 'PRESENT' as const,
+                                    isExcused: undefined,
+                                    lateMinutes: undefined,
+                                    verifiedMethod: 'MANUAL_LECTURER' as const,
+                                    latitude: 0,
+                                    longitude: 0,
+                                    distanceMetres: 1,
+                                    photoCaptured: '',
+                                  }),
+                              id: todayRec?.id || `ATT_ALL_${Date.now().toString().slice(-4)}_${stu.id}`,
                               checkOutStatus: 'PRESENT',
-                              isExcused: undefined,
-                              lateMinutes: undefined,
-                              verifiedMethod: 'MANUAL_LECTURER',
-                              latitude: 0,
-                              longitude: 0,
-                              distanceMetres: 1,
-                              photoCaptured: todayRec?.photoCaptured || '',
                               sessionDate: todayStr,
+                              finalized: false,
                             });
                             nextEndChecked[stu.id] = true;
                             markedCount += 1;
@@ -1310,12 +1268,82 @@ export default function LecturerPortal({
                         </div>
                       )}
 
+                      {zoomPhoto && (
+                        <div
+                          className="fixed inset-0 z-[80] bg-slate-950/75 flex items-center justify-center p-4"
+                          onClick={() => setZoomPhoto(null)}
+                        >
+                          <div
+                            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <div className="px-5 py-3 border-b border-slate-100">
+                              <p className="text-sm font-extrabold text-slate-900">Ảnh điểm danh đầu giờ</p>
+                              <p className="text-xs text-slate-500">
+                                {zoomPhoto.name} ({zoomPhoto.id}) — lúc{' '}
+                                {new Date(zoomPhoto.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                              </p>
+                            </div>
+                            <img src={zoomPhoto.url} alt={`Ảnh điểm danh ${zoomPhoto.name}`} className="w-full max-h-[65vh] object-contain bg-slate-900" />
+                            <div className="p-3 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => setZoomPhoto(null)}
+                                className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                              >
+                                Đóng
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {endClassSavingMsg && (
                         <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-xs text-teal-900 font-semibold flex items-center gap-2">
                           <CheckCircle className="h-4 w-4 text-teal-600 shrink-0" />
                           {endClassSavingMsg}
                         </div>
                       )}
+
+                      {(() => {
+                        const todayKey = new Date().toISOString().split('T')[0];
+                        const notCheckedInCount = students.filter(
+                          stu =>
+                            (stu.enrolledClassIds || []).includes(activeClassDetails.id) &&
+                            !stu.isLocked &&
+                            getCheckInStatus(
+                              attendanceRecords.find(
+                                r =>
+                                  r.studentId === stu.id &&
+                                  r.classSectionId === activeClassDetails.id &&
+                                  (r.sessionDate === todayKey || new Date(r.timestamp).toISOString().split('T')[0] === todayKey)
+                              )
+                            ) === null
+                        ).length;
+                        return (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => setOnlyNotCheckedIn(false)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                                !onlyNotCheckedIn ? 'bg-teal-700 text-white border-teal-700' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              Tất cả sinh viên
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOnlyNotCheckedIn(true)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer flex items-center gap-1.5 ${
+                                onlyNotCheckedIn ? 'bg-red-600 text-white border-red-600' : 'bg-white text-red-600 border-red-200 hover:bg-red-50'
+                              }`}
+                            >
+                              <ListFilter className="h-3.5 w-3.5" />
+                              Chưa điểm danh đầu giờ ({notCheckedInCount})
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       <div className="overflow-x-auto rounded-xl border border-slate-100">
                         <table className="w-full text-center text-xs border-collapse">
@@ -1346,50 +1374,58 @@ export default function LecturerPortal({
                                 );
                               }
 
-                              return classStudents.map(stu => {
-                                const todayLogs = attendanceRecords.filter(r => r.studentId === stu.id && r.classSectionId === activeClassDetails.id);
-                                const todayRec = todayLogs.find(r => r.sessionDate === todayStr || new Date(r.timestamp).toISOString().split('T')[0] === todayStr);
+                              const findTodayRec = (sid: string) =>
+                                attendanceRecords.find(
+                                  r =>
+                                    r.studentId === sid &&
+                                    r.classSectionId === activeClassDetails.id &&
+                                    (r.sessionDate === todayStr || new Date(r.timestamp).toISOString().split('T')[0] === todayStr)
+                                );
+                              const rows = onlyNotCheckedIn
+                                ? classStudents.filter(stu => !stu.isLocked && getCheckInStatus(findTodayRec(stu.id)) === null)
+                                : classStudents;
+                              if (rows.length === 0) {
+                                return (
+                                  <tr>
+                                    <td colSpan={8} className="p-8 text-center text-emerald-600 font-semibold">
+                                      Tất cả sinh viên đã điểm danh đầu giờ.
+                                    </td>
+                                  </tr>
+                                );
+                              }
 
-                                const headStatus: 'PRESENT' | 'LATE' | 'ABSENT' =
-                                  todayRec?.checkInStatus || (todayRec ? (todayRec.status as 'PRESENT' | 'LATE' | 'ABSENT') : 'ABSENT');
+                              return rows.map(stu => {
+                                const todayRec = findTodayRec(stu.id);
+
+                                const checkIn = getCheckInStatus(todayRec);
+                                const headStatus: 'PRESENT' | 'LATE' | 'ABSENT' = checkIn ?? 'ABSENT';
                                 const isEndChecked = Boolean(endClassChecked[stu.id]);
                                 const isRowLocked = Boolean(stu.isLocked) || isTodaySessionFinalized;
-
+                                const isAbsentExcused = Boolean(todayRec && checkIn === 'ABSENT' && todayRec.isExcused);
                                 const liveLateMins = todaySessionOfActiveClass
                                   ? calculateLateMinutes(todaySessionOfActiveClass.date, todaySessionOfActiveClass.timeSlot, new Date(nowTick))
                                   : null;
                                 const displayLateMins = liveLateMins !== null && liveLateMins > 0 ? liveLateMins : 1;
 
-                                let conclusionText = 'Vắng mặt';
+                                const result = isTodaySessionFinalized && todayRec
+                                  ? { status: todayRec.status as 'PRESENT' | 'LATE' | 'ABSENT', isExcused: Boolean(todayRec.isExcused) }
+                                  : resolveAttendanceConclusion(checkIn, isAbsentExcused, isEndChecked);
+                                let conclusionText = 'Vắng mặt (Không phép)';
                                 let conclusionColor = 'bg-red-50 text-red-700 border-red-200';
-                                const isAbsentExcused = Boolean(todayRec?.status === 'ABSENT' && todayRec.isExcused);
-
-                                if (isTodaySessionFinalized && todayRec) {
-                                  if (todayRec.status === 'PRESENT') {
-                                    conclusionText = 'Có mặt';
-                                    conclusionColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                                  } else if (todayRec.status === 'LATE') {
-                                    conclusionText = `Đi muộn (${todayRec.lateMinutes ?? 0} phút)`;
-                                    conclusionColor = 'bg-amber-50 text-amber-700 border-amber-200';
-                                  } else {
-                                    conclusionText = todayRec.isExcused ? 'Vắng mặt (Có phép)' : 'Vắng mặt (Không phép)';
-                                    conclusionColor = 'bg-red-50 text-red-700 border-red-200';
-                                  }
-                                } else if (isEndChecked) {
-                                  if (headStatus === 'PRESENT') {
-                                    conclusionText = 'Có mặt';
-                                    conclusionColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                                  } else if (headStatus === 'LATE') {
-                                    conclusionText = `Đi muộn (${todayRec?.lateMinutes ?? displayLateMins} phút)`;
-                                    conclusionColor = 'bg-amber-50 text-amber-700 border-amber-200';
-                                  } else {
-                                    conclusionText = isAbsentExcused ? 'Vắng mặt (Có phép)' : 'Vắng mặt';
-                                    conclusionColor = 'bg-red-50 text-red-700 border-red-200';
-                                  }
-                                } else {
-                                  conclusionText = isAbsentExcused ? 'Vắng mặt (Có phép)' : 'Vắng mặt';
-                                  conclusionColor = 'bg-red-50 text-red-700 border-red-200';
+                                if (result.status === 'PRESENT') {
+                                  conclusionText = 'Có mặt';
+                                  conclusionColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                                } else if (result.status === 'LATE') {
+                                  conclusionText = `Đến muộn (${todayRec?.lateMinutes ?? 0} phút)`;
+                                  conclusionColor = 'bg-amber-50 text-amber-700 border-amber-200';
+                                } else if (result.isExcused) {
+                                  conclusionText = 'Vắng mặt (Có phép)';
+                                  conclusionColor = 'bg-slate-100 text-slate-700 border-slate-300';
                                 }
+                                const facePhoto =
+                                  todayRec && todayRec.verifiedMethod === 'FACIAL_LIVENESS' && checkIn && checkIn !== 'ABSENT'
+                                    ? todayRec.photoCaptured
+                                    : '';
 
                                 return (
                                   <tr key={stu.id} className={`hover:bg-slate-50/50 ${isRowLocked ? 'opacity-65' : ''}`}>
@@ -1406,7 +1442,17 @@ export default function LecturerPortal({
                                     <td className="px-4 py-3.5 align-middle text-center font-medium text-slate-650">{stu.department}</td>
                                     <td className="px-4 py-3.5 align-middle text-center font-mono text-slate-650 font-semibold whitespace-nowrap">{stu.classId || 'N/A'}</td>
                                     <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
-                                      {todayRec ? (
+                                      {facePhoto && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setZoomPhoto({ url: facePhoto, name: stu.name, id: stu.id, time: todayRec!.timestamp })}
+                                          className="block mx-auto mb-1.5 rounded-lg overflow-hidden border-2 border-emerald-300 hover:border-teal-600 transition cursor-zoom-in"
+                                          title="Ấn để phóng to ảnh điểm danh"
+                                        >
+                                          <img src={facePhoto} alt={`Ảnh điểm danh ${stu.name}`} className="h-12 w-12 object-cover" />
+                                        </button>
+                                      )}
+                                      {checkIn ? (
                                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                                           headStatus === 'PRESENT'
                                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -1417,8 +1463,8 @@ export default function LecturerPortal({
                                           {headStatus === 'PRESENT'
                                             ? '✓ CÓ MẶT'
                                             : headStatus === 'LATE'
-                                            ? `⏰ MUỘN (${todayRec.lateMinutes ?? 0}p)`
-                                            : todayRec.isExcused
+                                            ? `⏰ MUỘN (${todayRec!.lateMinutes ?? 0}p)`
+                                            : todayRec!.isExcused
                                             ? '✖ VẮNG (Có phép)'
                                             : '✖ VẮNG'}
                                         </span>
@@ -1435,10 +1481,33 @@ export default function LecturerPortal({
                                           checked={isEndChecked}
                                           disabled={isRowLocked}
                                           onChange={(e) => {
+                                            const checked = e.target.checked;
                                             setEndClassChecked(prev => ({
                                               ...prev,
-                                              [stu.id]: e.target.checked
+                                              [stu.id]: checked
                                             }));
+                                            // Lưu ngay dấu tích cuối giờ lên máy chủ (để hệ thống tự chốt đúng nếu giảng viên rời trang)
+                                            onAddManualAttendance(
+                                              todayRec
+                                                ? { ...todayRec, checkOutStatus: checked ? 'PRESENT' : 'ABSENT', finalized: false }
+                                                : {
+                                                    id: `ATT_END_${Date.now().toString().slice(-4)}_${stu.id}`,
+                                                    studentId: stu.id,
+                                                    classSectionId: activeClassDetails.id,
+                                                    timestamp: new Date().toISOString(),
+                                                    status: 'ABSENT',
+                                                    isExcused: false,
+                                                    // chưa có điểm danh đầu giờ -> không đặt checkInStatus
+                                                    checkOutStatus: checked ? 'PRESENT' : 'ABSENT',
+                                                    verifiedMethod: 'MANUAL_LECTURER',
+                                                    latitude: 0,
+                                                    longitude: 0,
+                                                    distanceMetres: 0,
+                                                    photoCaptured: '',
+                                                    sessionDate: todayStr,
+                                                    finalized: false,
+                                                  }
+                                            );
                                           }}
                                           className="h-4 w-4 text-teal-600 border-slate-300 rounded focus:ring-teal-500 cursor-pointer disabled:cursor-not-allowed"
                                         />
@@ -1476,7 +1545,8 @@ export default function LecturerPortal({
                                               longitude: 0,
                                               distanceMetres: 1,
                                               photoCaptured: '',
-                                              sessionDate: todayStr
+                                              sessionDate: todayStr,
+                                              finalized: false
                                             });
                                           }}
                                           className="w-full py-1 bg-emerald-50 hover:bg-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 hover:text-white border border-emerald-200 rounded text-[10px] font-bold cursor-pointer transition text-center uppercase tracking-tight"
@@ -1508,7 +1578,8 @@ export default function LecturerPortal({
                                               longitude: 0,
                                               distanceMetres: 1,
                                               photoCaptured: '',
-                                              sessionDate: todayStr
+                                              sessionDate: todayStr,
+                                              finalized: false
                                             });
                                           }}
                                           className="w-full py-1 bg-amber-50 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-amber-700 hover:text-white border border-amber-200 rounded text-[10px] font-bold cursor-pointer transition text-center uppercase tracking-tight"
@@ -1538,7 +1609,8 @@ export default function LecturerPortal({
                                               longitude: 0,
                                               distanceMetres: 1,
                                               photoCaptured: '',
-                                              sessionDate: todayStr
+                                              sessionDate: todayStr,
+                                              finalized: false
                                             });
                                           }}
                                           className="w-full py-1 bg-red-50 hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed text-red-700 hover:text-white border border-red-200 rounded text-[10px] font-bold cursor-pointer transition text-center uppercase tracking-tight"
@@ -1660,7 +1732,7 @@ export default function LecturerPortal({
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Nhập mã sinh viên, tên hoặc từ khóa..."
+                      placeholder="Nhập mã sinh viên (VD: 202600000001), tên hoặc từ khóa..."
                       value={searchStudentTerm}
                       onChange={(e) => setSearchStudentTerm(e.target.value)}
                       className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-500"

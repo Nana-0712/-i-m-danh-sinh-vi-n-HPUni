@@ -525,7 +525,160 @@ function lecturerTeaches(cls: Doc, teacherId: string) {
   return cls.teacherId === teacherId || (Array.isArray(cls.teacherIds) && cls.teacherIds.includes(teacherId));
 }
 
+// =====================================================================
+// Hệ thống tự CHỐT số liệu các buổi học đã hết giờ (kể cả khi giảng viên không mở web)
+// =====================================================================
+const PERIOD_END_SUMMER: Record<number, string> = { 1: '07:50', 2: '08:45', 3: '09:40', 4: '10:35', 5: '11:30', 6: '13:50', 7: '14:45', 8: '15:40', 9: '16:35', 10: '17:30', 11: '18:25', 12: '19:20' };
+const PERIOD_END_WINTER: Record<number, string> = { 1: '08:05', 2: '09:00', 3: '09:55', 4: '10:50', 5: '11:45', 6: '13:35', 7: '14:30', 8: '15:25', 9: '16:20', 10: '17:15', 11: '18:10', 12: '19:05' };
+const VN_OFFSET_HOURS = 7;
+const AUTO_FINALIZE_LOOKBACK_DAYS = 3; // chỉ tự chốt các buổi kết thúc trong 3 ngày gần nhất
+let lastAutoFinalizeAt = 0;
+
+function dayOfWeekVN(text: string): number | null {
+  const n = (text || '').toLowerCase();
+  if (/thứ\s*(hai|2)\b/.test(n)) return 1;
+  if (/thứ\s*(ba|3)\b/.test(n)) return 2;
+  if (/thứ\s*(tư|4)\b/.test(n)) return 3;
+  if (/thứ\s*(năm|5)\b/.test(n)) return 4;
+  if (/thứ\s*(sáu|6)\b/.test(n)) return 5;
+  if (/thứ\s*(bảy|7)\b/.test(n)) return 6;
+  if (/chủ\s*nhật|\bcn\b/.test(n)) return 0;
+  return null;
+}
+
+function periodsOf(text: string): number[] {
+  const m = (text || '').toLowerCase().split('(')[0].match(/tiết\s*([\d\s,\-–]+)/);
+  if (!m) return [];
+  const out = new Set<number>();
+  for (const part of m[1].split(',')) {
+    const r = part.match(/(\d+)\s*[-–]\s*(\d+)/);
+    if (r) for (let i = Number(r[1]); i <= Number(r[2]); i++) out.add(i);
+    else {
+      const x = part.match(/\d+/);
+      if (x) out.add(Number(x[0]));
+    }
+  }
+  return [...out].filter((p) => p >= 1 && p <= 12).sort((a, b) => a - b);
+}
+
+/** Các buổi học (theo lịch tuần) của một lớp, kèm thời điểm kết thúc (giờ Việt Nam). */
+function classSessionsWithEnd(cls: Doc) {
+  const parts = String(cls.scheduleString || '').split(';').map((p) => p.trim()).filter(Boolean);
+  const [y, m, d] = String(cls.startDate || '').split('-').map(Number);
+  if (!parts.length || !y || !m || !d) return [];
+  const total = Math.max(1, Number(cls.totalSessions) || 15);
+  const out: Array<{ lessonNumber: number; date: string; timeSlot: string; endAtMs: number }> = [];
+  for (let week = 0; week < total; week++) {
+    for (let i = 0; i < parts.length; i++) {
+      const lessonNumber = week * parts.length + i + 1;
+      if (lessonNumber > total) return out;
+      const dow = dayOfWeekVN(parts[i]);
+      const periods = periodsOf(parts[i]);
+      if (dow === null || !periods.length) continue;
+      const base = new Date(Date.UTC(y, m - 1, d, 12));
+      base.setUTCDate(base.getUTCDate() + ((dow - base.getUTCDay() + 7) % 7) + week * 7);
+      const yy = base.getUTCFullYear(), mm = base.getUTCMonth() + 1, dd = base.getUTCDate();
+      const md = mm * 100 + dd;
+      const table = md >= 416 && md <= 1015 ? PERIOD_END_SUMMER : PERIOD_END_WINTER;
+      const [eh, em] = (table[periods[periods.length - 1]] || '19:20').split(':').map(Number);
+      const endAtMs = Date.UTC(yy, mm - 1, dd, eh - VN_OFFSET_HOURS, em);
+      const timeSlot = periods.length === 1 ? `Tiết ${periods[0]}` : `Tiết ${periods[0]}-${periods[periods.length - 1]}`;
+      out.push({ lessonNumber, date: `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`, timeSlot, endAtMs });
+    }
+  }
+  return out;
+}
+
+const recordDateVN = (r: Doc) => {
+  if (r.sessionDate) return String(r.sessionDate);
+  const t = Date.parse(String(r.timestamp || ''));
+  return Number.isFinite(t) ? new Date(t + VN_OFFSET_HOURS * 3600 * 1000).toISOString().slice(0, 10) : '';
+};
+
+async function autoFinalizeEndedSessions(db: Db, force = false) {
+  const now = Date.now();
+  if (!force && now - lastAutoFinalizeAt < 3 * 60 * 1000) return;
+  lastAutoFinalizeAt = now;
+  const classes = await db.list('classes');
+  for (const cls of classes) {
+    if (cls.status === 'CLOSED') continue;
+    const stored: Doc[] = Array.isArray(cls.lessonSessions) ? cls.lessonSessions : [];
+    const due = classSessionsWithEnd(cls).filter((s) => {
+      if (s.endAtMs > now || now - s.endAtMs > AUTO_FINALIZE_LOOKBACK_DAYS * 86400000) return false;
+      const st = stored.find((x) => Number(x.lessonNumber) === s.lessonNumber);
+      return !st || st.status !== 'COMPLETED';
+    });
+    if (!due.length) continue;
+
+    const enrolled = (await db.where('students', 'enrolledClassIds', 'array-contains', cls.id)).filter((st) => !isStudentLocked(st).locked);
+    const records = await db.where('attendanceRecords', 'classSectionId', '==', cls.id);
+    const sessions = [...stored];
+    for (const s of due) {
+      for (const st of enrolled) {
+        const rec = records.find((r) => r.studentId === st.id && recordDateVN(r) === s.date);
+        const checkedOut = rec?.checkOutStatus === 'PRESENT'; // giảng viên đã tích "có mặt cuối giờ"
+        if (rec) {
+          if (rec.finalized !== false) continue; // đã chốt từ trước
+          // Đầu giờ: null = chưa điểm danh đầu giờ (bản ghi chỉ có dấu tích cuối giờ)
+          const checkIn: string | null = rec.checkInStatus || (rec.status === 'ABSENT' && !rec.isExcused ? null : rec.status);
+          const excused = checkIn === 'ABSENT' && Boolean(rec.isExcused);
+          // Có mặt + cuối giờ ✓ = Có mặt; Muộn + cuối giờ ✓ = Đến muộn; Vắng có phép = Vắng có phép; còn lại = Vắng không phép
+          const finalStatus = excused ? 'ABSENT' : checkedOut && (checkIn === 'PRESENT' || checkIn === 'LATE') ? checkIn : 'ABSENT';
+          await db.set('attendanceRecords', toDocId(String(rec.id)), {
+            ...stripMeta(rec),
+            status: finalStatus,
+            lateMinutes: finalStatus === 'LATE' ? rec.lateMinutes ?? 0 : undefined,
+            checkInStatus: checkIn || 'ABSENT',
+            checkOutStatus: checkedOut ? 'PRESENT' : 'ABSENT',
+            isExcused: finalStatus === 'ABSENT' ? excused : undefined,
+            sessionDate: s.date,
+            finalized: true,
+            updatedByUid: 'SYSTEM:auto-finalize',
+          });
+        } else {
+          const id = `ATT_AUTO_${s.date.replace(/-/g, '')}_${cls.id}_${st.id}`.slice(0, 120);
+          await db.set('attendanceRecords', toDocId(id), {
+            id,
+            studentId: st.id,
+            classSectionId: cls.id,
+            timestamp: new Date(s.endAtMs).toISOString(),
+            status: 'ABSENT',
+            isExcused: false,
+            checkInStatus: 'ABSENT',
+            checkOutStatus: 'ABSENT',
+            verifiedMethod: 'MANUAL_LECTURER',
+            latitude: 0,
+            longitude: 0,
+            distanceMetres: 0,
+            photoCaptured: '',
+            sessionDate: s.date,
+            finalized: true,
+            updatedByUid: 'SYSTEM:auto-finalize',
+          });
+        }
+      }
+      const idx = sessions.findIndex((x) => Number(x.lessonNumber) === s.lessonNumber);
+      if (idx >= 0) sessions[idx] = { ...sessions[idx], status: 'COMPLETED' };
+      else
+        sessions.push({
+          id: `SES_GEN_${cls.id}_${s.lessonNumber}`,
+          lessonNumber: s.lessonNumber,
+          date: s.date,
+          timeSlot: s.timeSlot,
+          topic: `Bài học số ${s.lessonNumber}`,
+          status: 'COMPLETED',
+        });
+    }
+    await db.set('classes', toDocId(String(cls.id)), { ...stripMeta(cls), lessonSessions: sessions, updatedByUid: 'SYSTEM:auto-finalize' });
+  }
+}
+
 async function handleData(db: Db, actor: Actor, sinceRaw: unknown) {
+  try {
+    await autoFinalizeEndedSessions(db);
+  } catch (err) {
+    console.error('[auto-finalize] lỗi:', err);
+  }
   const startedAt = Date.now();
   const since = Number(sinceRaw);
   const incremental = Number.isFinite(since) && since > 0;
@@ -697,6 +850,17 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
       if (col === 'attendanceRecords') {
         const cls = entity.classSectionId ? await db.get('classes', toDocId(String(entity.classSectionId))) : null;
         if (!cls || cls.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa hoặc không còn tồn tại.');
+        if (existing && existing.finalized !== false) {
+          throw new HttpError(403, 'Buổi học này đã được chốt số liệu, không thể điểm danh lại.');
+        }
+        // Sinh viên chỉ điểm danh ĐẦU GIỜ: không được tự đặt kết quả cuối giờ / chốt
+        await db.set(col, docId, {
+          ...entity,
+          checkOutStatus: existing?.checkOutStatus,
+          finalized: false,
+          ...audit,
+        });
+        return { ok: true };
       }
       await db.set(col, docId, { ...entity, ...audit });
       return { ok: true };

@@ -16,6 +16,7 @@ import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
 import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
+import { isAttendanceFinalized } from '../lib/attendanceFinal.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
 import { formatTeacherNameWithTitle, isLockedByPrimaryProgram } from '../lib/accountLock.ts';
 import {
@@ -801,6 +802,9 @@ export default function StudentPortal({
         distanceMetres: 0,
         photoCaptured: liveCapturedUrl,
         sessionDate: todayStrForVerify,
+        checkInStatus: isLate ? 'LATE' : 'PRESENT',
+        // Chỉ là điểm danh ĐẦU GIỜ - hoàn tất khi giảng viên/hệ thống chốt số liệu cuối buổi
+        finalized: false,
       };
 
       onAddAttendance(newRec);
@@ -828,6 +832,10 @@ export default function StudentPortal({
   };
 
   // INTERCEPT: FIRST TIME LOGIN PASSWORD RESET & PROFILE SETUP WIZARD
+  // Lý lịch cá nhân BẮT BUỘC khi kích hoạt. Khi admin chỉ đặt lại mật khẩu cho người đã có lý lịch
+  // -> chỉ cần đặt lại mật khẩu + Gmail (không hiện bước lý lịch).
+  const profileIncomplete = !(student.phone || '').trim() || !(student.address || '').trim();
+  const mustSetupProfile = Boolean(student.needsProfileSetup || (student.needsPasswordReset && profileIncomplete));
   if (student.needsPasswordReset || student.needsProfileSetup) {
     const handleWizPassSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -870,11 +878,12 @@ export default function StudentPortal({
         ...student,
         email: schoolEmail,
         recoveryEmail: cleanRecovery,
-        needsPasswordReset: false
+        needsPasswordReset: false,
+          needsProfileSetup: mustSetupProfile
       });
       
       // If profile setup is also required, move to step 2; otherwise it will resolve automatically
-      if (student.needsProfileSetup) {
+      if (mustSetupProfile) {
         setWizStep(2);
       }
     };
@@ -954,7 +963,7 @@ export default function StudentPortal({
               KÍCH HOẠT TÀI KHOẢN SINH VIÊN
             </h2>
             <p className="text-slate-400 text-xs mt-1">
-              Bạn đang đăng nhập lần đầu tiên. Vui lòng thiết lập mật khẩu mới kèm Gmail khôi phục mật khẩu, sau đó khai báo lý lịch cá nhân (hoặc thiết lập sau).
+              Bạn đang đăng nhập lần đầu tiên. Vui lòng thiết lập mật khẩu mới kèm Gmail khôi phục mật khẩu, sau đó khai báo lý lịch cá nhân (bắt buộc).
             </p>
           </div>
 
@@ -1087,7 +1096,7 @@ export default function StudentPortal({
             <form onSubmit={handleWizProfileSubmit} noValidate className="space-y-4 text-xs text-slate-300">
               <div className="bg-slate-900/60 p-4 border border-slate-800/60 rounded-2xl space-y-1.5">
                 <h3 className="font-bold text-slate-200">Khai báo lý lịch sinh viên</h3>
-                <p className="text-slate-400 text-[11px]">Vui lòng điền số điện thoại và địa chỉ thường trú trước khi bấm Hoàn Tất Khai Báo (hoặc chọn Bỏ qua để thiết lập sau).</p>
+                <p className="text-slate-400 text-[11px]">Vui lòng điền số điện thoại và địa chỉ thường trú trước khi bấm Hoàn Tất Khai Báo (bắt buộc).</p>
               </div>
 
               {wizProfileErr && (
@@ -1240,18 +1249,6 @@ export default function StudentPortal({
 
                 <div className="flex items-center gap-2">
                   <button
-                    type="button"
-                    onClick={() => {
-                      onUpdateStudent({
-                        ...student,
-                        needsProfileSetup: false
-                      });
-                    }}
-                    className="px-4 py-2.5 bg-slate-900 hover:bg-slate-850 border border-slate-800 text-slate-400 font-semibold rounded-xl text-xs transition cursor-pointer"
-                  >
-                    Bỏ qua (Thiết lập sau)
-                  </button>
-                  <button
                     type="submit"
                     className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-xl transition shadow-md active:scale-95 cursor-pointer text-xs flex items-center gap-1"
                   >
@@ -1323,7 +1320,7 @@ export default function StudentPortal({
                       <CheckCircle className="h-9 w-9 text-emerald-600" />
                     </div>
                     <div className="space-y-1">
-                      <h3 className="text-lg font-extrabold text-slate-900">Điểm danh thành công!</h3>
+                      <h3 className="text-lg font-extrabold text-slate-900">Điểm danh đầu giờ thành công!</h3>
                       <p className="text-sm text-slate-600">
                         {attendanceSuccess.className} <span className="font-mono text-xs text-slate-400">({attendanceSuccess.classId})</span>
                       </p>
@@ -1346,6 +1343,9 @@ export default function StudentPortal({
                         </div>
                       )}
                     </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Kết quả buổi học được hoàn tất khi giảng viên điểm danh cuối giờ và chốt số liệu. Khi đó buổi học mới hiện trong Nhật ký điểm danh.
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -1694,7 +1694,7 @@ export default function StudentPortal({
                               </span>
                               {isAlreadyPres ? (
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                                  ĐÃ ĐIỂM DANH HÔM NAY
+                                  {myClassRecs.some(r => !isAttendanceFinalized(r) && new Date(r.timestamp).toDateString() === new Date().toDateString()) ? 'ĐÃ ĐIỂM DANH ĐẦU GIỜ' : 'ĐÃ ĐIỂM DANH HÔM NAY'}
                                 </span>
                               ) : !termEnded && !termNotStarted && !isClassClosed ? (
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 animate-pulse">
@@ -2001,7 +2001,8 @@ export default function StudentPortal({
                     );
                   }
 
-                  const personalMasterRecs = attendanceRecords.filter(r => r.studentId === student.id);
+                  // Nhật ký chỉ gồm các buổi giảng viên / hệ thống đã CHỐT số liệu
+                  const personalMasterRecs = attendanceRecords.filter(r => r.studentId === student.id && isAttendanceFinalized(r));
                   const filteredLogs = personalMasterRecs.filter(r => {
                     if (logSubjectFilter && r.classSectionId !== logSubjectFilter) return false;
                     return true;

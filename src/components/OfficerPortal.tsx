@@ -34,6 +34,7 @@ import OrganizationAccountsSection from './OrganizationAccountsSection.tsx';
 import SystemReportsSection, { ReportSubTab } from './SystemReportsSection.tsx';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 import { exportTableToExcel } from '../lib/excelExport.ts';
+import { findTeachingConflict, describeConflict } from '../lib/teachingConflicts.ts';
 import {
   parseSemesterAndYear,
   cleanAcademicYearString,
@@ -649,29 +650,10 @@ export default function OfficerPortal({
       ]
     };
 
-    const teacherConflict = classes.find(cls => {
-      if (editingClass && cls.id === editingClass.id) return false;
-      const clsTeachers = cls.teacherIds && cls.teacherIds.length > 0 ? cls.teacherIds : [cls.teacherId];
-      const overlapsTeacher = cTeacherIds.some(tid => clsTeachers.includes(tid));
-      if (!overlapsTeacher) return false;
-
-      const existingSchedules = (cls.scheduleString || '').split(';').map(s => s.trim());
-      return activeSlots.some(newSlot => {
-        return existingSchedules.some(existing => {
-          if (!existing.startsWith(newSlot.dayOfWeek)) return false;
-          const match = existing.match(/Tiết\s(.+)/);
-          if (!match) return false;
-          const existingPeriods = match[1].split(',').map(p => Number(p.trim()));
-          return newSlot.selectedPeriods.some(period => existingPeriods.includes(period));
-        });
-      });
-    });
-
+    // Kiểm tra trùng lịch theo NGÀY học thực tế (bỏ qua lớp đã khóa và chính lớp đang sửa)
+    const teacherConflict = findTeachingConflict(payload, classes, teachers, editingClass ? [editingClass.id] : []);
     if (teacherConflict) {
-      triggerAlert(
-        'Trùng lịch giảng viên',
-        `Một trong các giảng viên đã chọn đang phụ trách lớp ${teacherConflict.id} ở cùng khung tiết học.`
-      );
+      triggerAlert('Trùng lịch giảng viên', describeConflict(teacherConflict));
       return;
     }
 
@@ -2952,6 +2934,14 @@ export default function OfficerPortal({
                           onClick={(e) => {
                             e.stopPropagation();
                             const nextStatus = isClosed ? 'OPEN' : 'CLOSED';
+                            if (nextStatus === 'OPEN') {
+                              // Mở khóa lại: lớp sẽ được tính lịch dạy trở lại -> kiểm tra trùng
+                              const reopenConflict = findTeachingConflict({ ...cls, status: 'OPEN' }, classes, teachers);
+                              if (reopenConflict) {
+                                triggerAlert('Không thể mở khóa lớp', describeConflict(reopenConflict));
+                                return;
+                              }
+                            }
                             onUpdateClass({
                               ...cls,
                               status: nextStatus,

@@ -242,6 +242,8 @@ export interface AttendanceRecord {
   sessionTimeSlot?: string;
   checkInStatus?: 'PRESENT' | 'ABSENT' | 'LATE';
   checkOutStatus?: 'PRESENT' | 'ABSENT';
+  /** false = mới điểm danh đầu giờ, chưa chốt; true/undefined = buổi học đã chốt (hoàn tất) */
+  finalized?: boolean;
 }
 
 export interface AcademicResult {

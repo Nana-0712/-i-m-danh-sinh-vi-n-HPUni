@@ -57,6 +57,7 @@ import LecturerPortal from './components/LecturerPortal.tsx';
 import OfficerPortal from './components/OfficerPortal.tsx';
 import LoginScreen from './components/LoginScreen.tsx';
 import { replaceClassOnAllPrograms } from './lib/studentPrograms.ts';
+import { isAttendanceFinalized } from './lib/attendanceFinal.ts';
 
 const SAMPLE_PURGED_STORAGE_KEY = 'ehpuni_sample_purged_v1';
 const DATA_STORAGE_KEYS = [
@@ -1183,7 +1184,7 @@ export default function App() {
                 onAddCourse={handleAddCourse}
                 onUpdateCourse={handleUpdateCourse}
                 onDeleteCourse={handleDeleteCourse}
-                attendanceRecords={attendanceRecords}
+                attendanceRecords={attendanceRecords.filter(isAttendanceFinalized)}
                 rooms={rooms}
                 onAddRoom={handleAddRoom}
                 onUpdateRoom={handleUpdateRoom}
