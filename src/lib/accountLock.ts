@@ -74,7 +74,8 @@ export function getTeacherDegreePrefix(degree?: string): string {
 
 export function stripTeacherTitlePrefix(name: string): string {
   let clean = (name || '').trim();
-  const prefixPattern = /^(?:(?:PGS\.?\s*TS|GS\.?\s*TS|PGS|GS|ThS|TS|CN|KS)\.?\s*)+/i;
+  // GV. (Giảng viên) bắt buộc có dấu chấm để không cắt nhầm tên thật bắt đầu bằng "Gv..."
+  const prefixPattern = /^(?:(?:GV\.|(?:PGS\.?\s*TS|GS\.?\s*TS|PGS|GS|ThS|TS|CN|KS)\.?)\s*)+/i;
   clean = clean.replace(prefixPattern, '').trim();
   return clean;
 }
