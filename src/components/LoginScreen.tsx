@@ -98,10 +98,21 @@ export default function LoginScreen({
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) {
-        setForgotError(
-          data.message ||
-            'Không thể gửi email khôi phục mật khẩu lúc này. Vui lòng thử lại sau.'
-        );
+        if (data.message) {
+          setForgotError(data.message);
+          return;
+        }
+        // Không nhận được JSON từ API gửi mail -> báo rõ mã lỗi để dễ xác định nguyên nhân
+        const status = response.status;
+        let hint = 'Vui lòng thử lại sau.';
+        if (status === 404 || status === 405) {
+          hint = 'Máy chủ chưa có API gửi mail (/api/auth/forgot-password). Kiểm tra thư mục api/ đã được đưa lên GitHub/Vercel chưa.';
+        } else if (status === 504) {
+          hint = 'Máy chủ gửi mail phản hồi quá thời gian (timeout). Xem mục Logs trên Vercel.';
+        } else if (status >= 500) {
+          hint = 'API gửi mail bị lỗi khi chạy. Xem mục Logs của Function trên Vercel (hoặc terminal khi chạy npm run dev).';
+        }
+        setForgotError(`Không thể gửi email khôi phục mật khẩu (mã lỗi HTTP ${status}). ${hint}`);
         return;
       }
 
@@ -321,10 +332,10 @@ export default function LoginScreen({
             <div className="space-y-1">
               <label htmlFor="username" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                 {role === 'STUDENT'
-                  ? 'Tên đăng nhập'
+                  ? 'Mã số sinh viên (12 chữ số)'
                   : role === 'LECTURER'
-                  ? 'Tên đăng nhập'
-                  : 'Tên đăng nhập'}
+                  ? 'Tên đăng nhập giảng viên (họ tên_khoa)'
+                  : 'Mã số cán bộ (QTV)'}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -334,15 +345,18 @@ export default function LoginScreen({
                   id="username"
                   name="username"
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   required
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={
                     role === 'STUDENT'
-                      ? 'Nhập tên đăng nhập'
+                      ? 'VD: 202600000001'
                       : role === 'LECTURER'
-                      ? 'Nhập tên đăng nhập'
-                      : 'Nhập tên đăng nhập'
+                      ? 'VD: nguyenkhanhlinh_cntt'
+                      : 'Ví dụ: admin'
                   }
                   className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-250 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
                 />
@@ -355,7 +369,7 @@ export default function LoginScreen({
                 <label htmlFor="password" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                   Mật khẩu tài khoản
                 </label>
-                <span className="text-[9px] text-slate-400 font-mono"></span>
+                <span className="text-[9px] text-slate-400 font-mono">Mặc định: password</span>
               </div>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -365,6 +379,7 @@ export default function LoginScreen({
                   id="password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -465,11 +480,15 @@ export default function LoginScreen({
                     </label>
                     <input
                       type="text"
+                      name="username"
+                      autoComplete="username"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       required
                       placeholder={
                         forgotRole === 'STUDENT'
-                          ? 'Điền thông tin'
-                          : 'Điền thông tin'
+                          ? 'VD: 202600000001'
+                          : 'VD: nguyenkhanhlinh_cntt hoặc 1001'
                       }
                       value={forgotUsername}
                       onChange={(e) => setForgotUsername(e.target.value)}
