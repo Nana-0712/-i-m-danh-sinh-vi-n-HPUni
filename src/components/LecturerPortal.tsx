@@ -1660,7 +1660,7 @@ export default function LecturerPortal({
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Nhập mã sinh viên (VD: 202600000001), tên hoặc từ khóa..."
+                      placeholder="Nhập mã sinh viên, tên hoặc từ khóa..."
                       value={searchStudentTerm}
                       onChange={(e) => setSearchStudentTerm(e.target.value)}
                       className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-500"

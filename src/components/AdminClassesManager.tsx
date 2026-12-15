@@ -229,8 +229,15 @@ export default function AdminClassesManager({
           s.name.toLowerCase().includes(q) ||
           getStudentPrograms(s).some((p) => (p.classId || '').toLowerCase().includes(q));
         if (!matchSearch) return [];
+        // Chỉ hiện chương trình CHƯA có lớp hành chính, cùng Khoa (và cùng chuyên ngành nếu lớp có chuyên ngành).
+        // Sinh viên đã có lớp muốn sang lớp khác thì dùng nút "Chuyển lớp".
         return getStudentPrograms(s)
-          .filter((p) => p.department === selectedClass.department)
+          .filter(
+            (p) =>
+              p.department === selectedClass.department &&
+              !(p.classId || '').trim() &&
+              (!selectedClass.major || !p.major || p.major === selectedClass.major)
+          )
           .map((p) => ({ st: s, program: p, key: `${s.id}::${p.id}` }));
       })
     : [];
@@ -615,7 +622,9 @@ export default function AdminClassesManager({
                     Thêm sinh viên vào lớp {selectedClass.id}
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Chỉ hiển thị các sinh viên thuộc khoa {selectedClass.department} hiện chưa nằm trong lớp này.
+                    Chỉ hiển thị sinh viên thuộc khoa {selectedClass.department}
+                    {selectedClass.major ? ` (chuyên ngành ${selectedClass.major})` : ''} chưa được phân lớp hành chính.
+                    Sinh viên đã có lớp muốn sang lớp này: dùng nút &quot;Chuyển lớp&quot; ở lớp hiện tại.
                   </p>
                 </div>
                 <button
@@ -685,7 +694,7 @@ export default function AdminClassesManager({
 
                 {eligibleStudentsToAdd.length === 0 && (
                   <div className="p-8 text-center text-xs text-slate-400">
-                    Không còn sinh viên nào thuộc khoa {selectedClass.department} ngoài lớp này.
+                    Không còn sinh viên nào thuộc khoa {selectedClass.department} chưa được phân lớp.
                   </div>
                 )}
               </div>

@@ -868,6 +868,12 @@ export default function App() {
   };
 
   // Get active student or teacher details from state
+  // Lớp học phần bị khóa (CLOSED) coi như không tồn tại ở trang Sinh viên & Giảng viên
+  // (máy chủ không gửi lớp đã khóa; lọc thêm ở đây để ẩn ngay cả dữ liệu đang có sẵn)
+  const visibleClasses = classes.filter((c) => c.status !== 'CLOSED');
+  const visibleClassIds = new Set(visibleClasses.map((c) => c.id));
+  const visibleAttendanceRecords = attendanceRecords.filter((r) => visibleClassIds.has(r.classSectionId));
+
   const currentStudentObj = students.find((s) => s.id === selectedStudentId) || null;
   const currentTeacherObj = teachers.find((t) => t.id === selectedTeacherId) || null;
 
@@ -1122,12 +1128,12 @@ export default function App() {
             {activeRole === 'STUDENT' && currentStudentObj && (
               <StudentPortal
                 student={currentStudentObj}
-                classes={classes}
+                classes={visibleClasses}
                 teachers={teachers}
                 departments={departments}
                 rooms={rooms}
                 academicResults={academicResults}
-                attendanceRecords={attendanceRecords}
+                attendanceRecords={visibleAttendanceRecords}
                 onAddAttendance={handleAddAttendance}
                 onUpdateStudent={handleUpdateStudent}
                 onLogFaceRecognition={handleLogFaceRecognition}
@@ -1140,11 +1146,11 @@ export default function App() {
               <LecturerPortal
                 teacher={currentTeacherObj}
                 departments={departments}
-                classes={classes}
+                classes={visibleClasses}
                 courses={courses}
                 rooms={rooms}
                 students={students}
-                attendanceRecords={attendanceRecords}
+                attendanceRecords={visibleAttendanceRecords}
                 onUpdateAttendanceStatus={handleUpdateAttendanceStatus}
                 onAddManualAttendance={handleAddAttendance}
                 onUpdateTeacher={handleEditTeacher}

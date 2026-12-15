@@ -198,10 +198,10 @@ export default function LoginScreen({
             <div className="space-y-1">
               <label htmlFor="username" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                 {role === 'STUDENT'
-                  ? 'Mã số sinh viên (12 chữ số)'
+                  ? 'Mã sinh viên'
                   : role === 'LECTURER'
-                  ? 'Tên đăng nhập giảng viên (họ tên_khoa)'
-                  : 'Mã số cán bộ (QTV)'}
+                  ? 'Tên đăng nhập giảng viên'
+                  : 'Tên đăng nhập cán bộ (QTV)'}
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -219,10 +219,10 @@ export default function LoginScreen({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={
                     role === 'STUDENT'
-                      ? 'VD: 202600000001'
+                      ? 'Nhập mã sinh viên'
                       : role === 'LECTURER'
-                      ? 'VD: nguyenkhanhlinh_cntt'
-                      : 'Ví dụ: admin'
+                      ? 'Nhập tên đăng nhập'
+                      : 'Nhập tên đăng nhập'
                   }
                   className="block w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-250 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
                 />
@@ -235,7 +235,7 @@ export default function LoginScreen({
                 <label htmlFor="password" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block font-sans">
                   Mật khẩu tài khoản
                 </label>
-                <span className="text-[9px] text-slate-400 font-mono">Mặc định: password</span>
+                <span className="text-[9px] text-slate-400 font-mono"></span>
               </div>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -354,8 +354,8 @@ export default function LoginScreen({
                       required
                       placeholder={
                         forgotRole === 'STUDENT'
-                          ? 'VD: 202600000001'
-                          : 'VD: nguyenkhanhlinh_cntt hoặc 1001'
+                          ? ' '
+                          : ' '
                       }
                       value={forgotUsername}
                       onChange={(e) => setForgotUsername(e.target.value)}

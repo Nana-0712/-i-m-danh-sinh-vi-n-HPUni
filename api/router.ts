@@ -576,6 +576,22 @@ async function handleData(db: Db, actor: Actor, sinceRaw: unknown) {
     deletions = (await db.changedSince(DELETIONS_COLLECTION, since)).map((d) => ({ collection: d.collection, id: d.id }));
   }
 
+  // Lớp học phần đã bị KHÓA: coi như không tồn tại với sinh viên & giảng viên
+  if (role !== 'OFFICER') {
+    const closedIds = new Set((result.classes || []).filter((c) => c.status === 'CLOSED').map((c) => String(c.id)));
+    if (!incremental) {
+      // lần tải đầu: lấy danh sách lớp đã khóa đầy đủ để lọc điểm danh cũ
+      for (const c of result.classes || []) if (c.status === 'CLOSED') closedIds.add(String(c.id));
+    }
+    if (closedIds.size > 0) {
+      result.classes = (result.classes || []).filter((c) => !closedIds.has(String(c.id)));
+      result.attendanceRecords = (result.attendanceRecords || []).filter((r) => !closedIds.has(String(r.classSectionId)));
+      result.faceRecognitionLogs = (result.faceRecognitionLogs || []).filter((r) => !closedIds.has(String(r.classSectionId)));
+      // lớp vừa bị khóa -> báo trình duyệt xóa khỏi danh sách đang hiển thị
+      for (const id of closedIds) deletions.push({ collection: 'classes', id });
+    }
+  }
+
   return {
     ok: true,
     incremental,
@@ -678,6 +694,10 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
       if (entity.studentId !== actorId || (existing && existing.studentId !== actorId)) {
         throw new HttpError(403, 'Bạn chỉ được ghi dữ liệu điểm danh của chính mình.');
       }
+      if (col === 'attendanceRecords') {
+        const cls = entity.classSectionId ? await db.get('classes', toDocId(String(entity.classSectionId))) : null;
+        if (!cls || cls.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa hoặc không còn tồn tại.');
+      }
       await db.set(col, docId, { ...entity, ...audit });
       return { ok: true };
     }
@@ -695,6 +715,7 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
   }
   if (col === 'classes') {
     if (!existing || !lecturerTeaches(existing, actorId)) throw new HttpError(403, 'Bạn chỉ được cập nhật lớp học phần mình phụ trách.');
+    if (existing.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa.');
     await db.set(col, docId, {
       ...existing,
       ...entity,
@@ -712,6 +733,7 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
     if (col === 'attendanceRecords' && (!cls || !lecturerTeaches(cls, actorId))) {
       throw new HttpError(403, 'Bạn chỉ được điểm danh lớp học phần mình phụ trách.');
     }
+    if (cls && cls.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa.');
     if (col === 'faceRecognitionLogs' && cls && !lecturerTeaches(cls, actorId)) {
       throw new HttpError(403, 'Bạn chỉ được ghi nhật ký lớp học phần mình phụ trách.');
     }
@@ -871,6 +893,10 @@ function distanceToPerson(d: number[], templates: number[][]): number {
 
 async function handleFaceVerify(db: Db, actor: Actor, body: Doc) {
   if (actor.session.role !== 'STUDENT') throw new HttpError(403, 'Chỉ sinh viên mới điểm danh bằng khuôn mặt.');
+  if (body.classSectionId) {
+    const cls = await db.get('classes', toDocId(String(body.classSectionId)));
+    if (!cls || cls.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa hoặc không còn tồn tại.');
+  }
   const rawList = Array.isArray(body.descriptors) ? body.descriptors : body.descriptor ? [body.descriptor] : [];
   const descriptors = rawList.slice(0, 5).map(parseDescriptor).filter((d: number[] | null): d is number[] => d !== null);
   if (descriptors.length === 0) {

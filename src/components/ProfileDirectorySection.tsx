@@ -288,7 +288,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
       );
       return;
     }
@@ -535,7 +535,7 @@ export default function ProfileDirectorySection({
     if (!isValidStudentId(cleanId)) {
       triggerAlert(
         'Mã sinh viên không hợp lệ',
-        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số (VD: 202600000001).`
+        `Mã sinh viên phải gồm đúng ${STUDENT_ID_LENGTH} chữ số.`
       );
       return;
     }
@@ -1531,7 +1531,7 @@ export default function ProfileDirectorySection({
                 />
                 {isViewOnly ? (
                   <div className="space-y-1 max-w-md">
-                    <div className="font-bold text-slate-900">Ảnh thẻ sinh viên (Chỉ xem)</div>
+                    <div className="font-bold text-slate-900">Ảnh thẻ sinh viên</div>
                     <p className="text-[11px] text-slate-500">
                       {detailStudent.avatarUrl
                         ? 'Ảnh thẻ do sinh viên tự cung cấp trên tài khoản cá nhân.'
@@ -1606,7 +1606,7 @@ export default function ProfileDirectorySection({
                     onChange={(e) =>
                       setDSId(e.target.value.replace(/\D/g, '').slice(0, STUDENT_ID_LENGTH))
                     }
-                    placeholder="VD: 202600000001"
+                    placeholder=" "
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-mono disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -1968,7 +1968,7 @@ export default function ProfileDirectorySection({
                 />
                 {isViewOnly ? (
                   <div className="space-y-1 max-w-md">
-                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên (Chỉ xem)</div>
+                    <div className="font-bold text-slate-900">Ảnh thẻ giảng viên</div>
                     <p className="text-[11px] text-slate-500">
                       {detailTeacher.avatarUrl
                         ? 'Ảnh thẻ do giảng viên tự cung cấp trên tài khoản cá nhân.'
@@ -2478,7 +2478,7 @@ export default function ProfileDirectorySection({
                       onChange={(e) =>
                         setNewSId(e.target.value.replace(/\D/g, '').slice(0, STUDENT_ID_LENGTH))
                       }
-                      placeholder="VD: 202600000001"
+                      placeholder=" "
                       className="w-full border border-slate-200 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                   </div>
