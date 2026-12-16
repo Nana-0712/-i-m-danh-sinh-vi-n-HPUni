@@ -18,6 +18,7 @@ import { registerFace, deleteFace as deleteFaceOnServer, resolveFaceImageUrl } f
 import { analyzeUploadedFaceImage, readFileAsDataUrl, FaceImageQualityResult } from '../lib/faceImageQuality.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import LiveFaceScanner from './LiveFaceScanner.tsx';
+import { sortPeople, naturalCompare, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
 
 /** Thu nhỏ ảnh mẫu (để lưu trong hồ sơ, tránh vượt giới hạn 1MB/bản ghi của Firestore). */
 function shrinkDataUrl(dataUrl: string, maxSide = 240, quality = 0.72): Promise<string> {
@@ -78,6 +79,7 @@ export default function FaceIdNotebookSection({
   const [cohortFilter, setCohortFilter] = useState('');
   const [classFilter, setClassFilter] = useState('');
   const [unregisteredOnly, setUnregisteredOnly] = useState(false);
+  const [sortMode, setSortMode] = useState<PersonSortMode>('NAME_ASC');
 
   // Active sub-mode: list view vs inline collection view
   const [collectingStudentId, setCollectingStudentId] = useState<string | null>(null);
@@ -135,9 +137,9 @@ export default function FaceIdNotebookSection({
         .map((s) => s.classId)
         .filter(Boolean)
     )
-  ).sort((a, b) => a.localeCompare(b, 'vi'));
+  ).sort(naturalCompare);
 
-  const filteredStudents = students
+  const filteredStudents = sortPeople(students
     .filter((s) => {
       const q = searchQuery.trim().toLowerCase();
       const matchesQuery =
@@ -150,14 +152,7 @@ export default function FaceIdNotebookSection({
       const matchesClass = !classFilter || s.classId === classFilter;
       const matchesUnregistered = !unregisteredOnly || !s.facialTemplateRegistered;
       return matchesQuery && matchesDept && matchesCohort && matchesClass && matchesUnregistered;
-    })
-    .sort((a, b) => {
-      const depCmp = (a.department || '').localeCompare(b.department || '', 'vi');
-      if (depCmp !== 0) return depCmp;
-      const clsCmp = (a.classId || '').localeCompare(b.classId || '', 'vi');
-      if (clsCmp !== 0) return clsCmp;
-      return (a.name || '').localeCompare(b.name || '', 'vi');
-    });
+    }), sortMode);
 
   const totalStudentsCount = students.length;
   const registeredCount = students.filter((s) => s.facialTemplateRegistered).length;
@@ -854,7 +849,7 @@ export default function FaceIdNotebookSection({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-center">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
           {/* Search query */}
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -911,6 +906,20 @@ export default function FaceIdNotebookSection({
             {availableClasses.map((cls) => (
               <option key={cls} value={cls}>
                 {cls}
+              </option>
+            ))}
+          </select>
+
+          {/* Thứ tự sắp xếp */}
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as PersonSortMode)}
+            title="Thứ tự sắp xếp"
+            className="w-full h-10 px-3 border border-slate-200 rounded-xl text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-slate-800"
+          >
+            {PERSON_SORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                Sắp xếp: {o.label}
               </option>
             ))}
           </select>
