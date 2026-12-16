@@ -1081,10 +1081,45 @@ export default function LecturerPortal({
       return true;
     });
     const scheduledPeriods = scopeSessions.reduce((sum, sess) => sum + countSessionPeriods(sess.timeSlot), 0);
+    // Buổi đã chốt tính THEO LỚP: buổi được đánh dấu hoàn thành hoặc đã có bản ghi chốt số liệu
+    const classFinalRecs = myAttendanceRecords.filter(r => r.classSectionId === cls.id && matchHistoryTime(r));
+    const finalizedDates = new Set<string>(classFinalRecs.map(recordDateKey));
+    scopeSessions.forEach(sess => {
+      if (sess.status === 'COMPLETED') finalizedDates.add(sess.date);
+    });
+    const finalizedDateList = Array.from(finalizedDates);
     return enrolled.map(st => {
-      const recs = myAttendanceRecords
-        .filter(r => r.classSectionId === cls.id && r.studentId === st.id && matchHistoryTime(r))
+      const ownRecs = classFinalRecs
+        .filter(r => r.studentId === st.id)
         .map(r => ({ ...r, totalPeriods: totalPeriodsOfRecord(r) }));
+      // Buổi đã chốt mà sinh viên không có bản ghi => vắng không phép toàn bộ số tiết (như khi chốt buổi)
+      const ownDates = new Set(ownRecs.map(recordDateKey));
+      const missingRecs: AttendanceRecord[] = finalizedDateList
+        .filter(date => !ownDates.has(date))
+        .map(date => {
+          const sess = (cls.lessonSessions || []).find(x => x.date === date);
+          const total = countSessionPeriods(sess?.timeSlot);
+          return {
+            id: `VIRTUAL_ABS_${cls.id}_${st.id}_${date}`,
+            studentId: st.id,
+            classSectionId: cls.id,
+            timestamp: `${date}T00:00:00`,
+            status: 'ABSENT',
+            isExcused: false,
+            checkInStatus: 'ABSENT',
+            checkOutStatus: 'ABSENT',
+            absentPeriods: total,
+            totalPeriods: total,
+            verifiedMethod: 'MANUAL_LECTURER',
+            latitude: 0,
+            longitude: 0,
+            distanceMetres: 0,
+            photoCaptured: '',
+            sessionDate: date,
+            finalized: true,
+          } as AttendanceRecord;
+        });
+      const recs = [...ownRecs, ...missingRecs];
       const present = recs.filter(r => r.status === 'PRESENT').length;
       const late = recs.filter(r => r.status === 'LATE').length;
       const excused = recs.filter(r => r.status === 'ABSENT' && r.isExcused).length;
@@ -1095,8 +1130,8 @@ export default function LecturerPortal({
       );
       return {
         student: st,
-        sessions: recs.length,
-        scheduledSessions: scopeSessions.length,
+        sessions: finalizedDates.size,
+        scheduledSessions: Math.max(scopeSessions.length, finalizedDates.size),
         present,
         late,
         excused,
@@ -2147,7 +2182,7 @@ export default function LecturerPortal({
                         {attendanceSummaryRows.length} sinh viên
                       </span>
                       <span className="text-slate-400">
-                        Số tiết vắng = tiết vắng của các buổi đã chốt / tổng số tiết theo lịch của lớp trong tuần, khoảng thời gian đã lọc.
+                        Buổi đã chốt = số buổi lớp đã chốt số liệu / tổng số buổi theo lịch (giống nhau cho cả lớp; buổi đã chốt mà sinh viên không có bản ghi được tính vắng không phép). Số tiết vắng = tiết vắng của các buổi đã chốt / tổng số tiết theo lịch của lớp trong tuần, khoảng thời gian đã lọc.
                       </span>
                     </div>
                     <div className="overflow-x-auto">
