@@ -71,6 +71,17 @@ export interface AttendanceLikeRecord {
   status: 'PRESENT' | 'ABSENT' | 'LATE';
   isExcused?: boolean;
   lateMinutes?: number;
+  /** Số tiết vắng trong buổi (khi sinh viên có mặt nhưng vắng một phần) */
+  absentPeriods?: number;
+  totalPeriods?: number;
+}
+
+/** Vắng một phần buổi học: trừ theo tỷ lệ số tiết vắng (VD vắng 2/4 tiết = 0,5 × 1,0đ). */
+export function calculatePartialAbsenceDeduction(absentPeriods?: number, totalPeriods?: number): number {
+  const k = Math.max(0, absentPeriods || 0);
+  const n = Math.max(0, totalPeriods || 0);
+  if (k === 0 || n === 0) return 0;
+  return Math.round((Math.min(k, n) / n) * ABSENT_UNEXCUSED_DEDUCTION * 100) / 100;
 }
 
 /**
@@ -83,8 +94,9 @@ export function calculateAttendanceScore(records: AttendanceLikeRecord[]): numbe
 
   let totalDeduction = 0;
   for (const r of records) {
-    if (r.status === 'LATE') {
-      totalDeduction += calculateLateDeduction(r.lateMinutes || 0);
+    if (r.status === 'LATE' || r.status === 'PRESENT') {
+      if (r.status === 'LATE') totalDeduction += calculateLateDeduction(r.lateMinutes || 0);
+      totalDeduction += calculatePartialAbsenceDeduction(r.absentPeriods, r.totalPeriods);
     } else if (r.status === 'ABSENT') {
       totalDeduction += r.isExcused ? ABSENT_EXCUSED_DEDUCTION : ABSENT_UNEXCUSED_DEDUCTION;
     }

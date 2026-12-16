@@ -16,7 +16,7 @@ import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
 import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
-import { isAttendanceFinalized } from '../lib/attendanceFinal.ts';
+import { isAttendanceFinalized, describeAttendance, countSessionPeriods, CONCLUSION_TONE_CLASS } from '../lib/attendanceFinal.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
 import { formatTeacherNameWithTitle, isLockedByPrimaryProgram } from '../lib/accountLock.ts';
 import {
@@ -44,8 +44,10 @@ import {
   isSelfCheckinLocked,
   calculateAttendanceScore,
   calculateLateDeduction,
+  calculatePartialAbsenceDeduction,
   SELF_CHECKIN_LOCK_AFTER_MINUTES,
 } from '../lib/attendanceScoring.ts';
+import { compareSessionTime, firstPeriodOf } from '../lib/sorting.ts';
 
 export { getPeriodsFromTimeSlot, getPeriodTimeRange };
 
@@ -258,6 +260,8 @@ export default function StudentPortal({
   const [noFaceHintVisible, setNoFaceHintVisible] = useState(false);
   const noFaceSinceRef = useRef<number | null>(null);
   const stageHoldCountRef = useRef(0);
+  // Ảnh mặt CHÍNH DIỆN chụp lúc hoàn thành bước "Nhìn thẳng" - dùng làm ảnh điểm danh cho giảng viên xem
+  const frontalFrameRef = useRef<string | null>(null);
   const isPollingRef = useRef(false);
   const livenessPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -460,6 +464,7 @@ export default function StudentPortal({
     setActiveAttendanceClass(cls);
     setAttendanceStep('scanning');
     setLivenessStage('LOOK_STRAIGHT');
+    frontalFrameRef.current = null;
     setLivenessProgress(0);
     setLivenessError('');
     stageHoldCountRef.current = 0;
@@ -550,6 +555,7 @@ export default function StudentPortal({
         setLivenessProgress(0);
 
         if (livenessStage === 'LOOK_STRAIGHT') {
+          frontalFrameRef.current = captureFrameAsDataUrl(0.85);
           setLivenessStage('TURN_LEFT');
           setScanningMessage('Nhiệm vụ: Quay chậm đầu sang TRÁI (←)');
         } else if (livenessStage === 'TURN_LEFT') {
@@ -800,7 +806,7 @@ export default function StudentPortal({
         latitude: 0,
         longitude: 0,
         distanceMetres: 0,
-        photoCaptured: liveCapturedUrl,
+        photoCaptured: frontalFrameRef.current || liveCapturedUrl,
         sessionDate: todayStrForVerify,
         checkInStatus: isLate ? 'LATE' : 'PRESENT',
         // Chỉ là điểm danh ĐẦU GIỜ - hoàn tất khi giảng viên/hệ thống chốt số liệu cuối buổi
@@ -2025,6 +2031,16 @@ export default function StudentPortal({
                   // de tinh chuyen can). Ngay sau lan diem danh dau tien,
                   // diem bat dau tu 10 roi tru dan theo vi pham.
                   const finalScore = calculateAttendanceScore(filteredLogs);
+                  // Trừ do vắng: vắng cả buổi (1,0 / 0,5 có phép) + vắng một phần số tiết (theo tỷ lệ)
+                  const absenceDeductions =
+                    Math.round(
+                      (unexcusedAbsentCount * 1.0 +
+                        excusedAbsentCount * 0.5 +
+                        filteredLogs
+                          .filter(r => r.status !== 'ABSENT')
+                          .reduce((sum, r) => sum + calculatePartialAbsenceDeduction(r.absentPeriods, r.totalPeriods), 0)) *
+                        100
+                    ) / 100;
 
                   const attendanceRate = totalActive > 0 ? Math.round(((presentCount + lateCount) / totalActive) * 100) : 100;
 
@@ -2063,7 +2079,7 @@ export default function StudentPortal({
                       <div className="bg-slate-50 border border-slate-100 rounded-xl p-3.5 text-[11px] text-slate-500 flex items-center justify-between flex-wrap gap-2">
                         <span>Tỷ lệ lên lớp thực tế (Có mặt + Đi muộn): <strong className="text-slate-800 font-bold">{attendanceRate}%</strong></span>
                         {logSubjectFilter ? (
-                          <span>Trừ chuyên cần đi muộn: <strong className="text-slate-800 font-mono">-{lateDeductions}đ</strong> | Trừ vắng học: <strong className="text-slate-800 font-mono">-{unexcusedAbsentCount * 1.0 + excusedAbsentCount * 0.5}đ</strong></span>
+                          <span>Trừ chuyên cần đi muộn: <strong className="text-slate-800 font-mono">-{lateDeductions}đ</strong> | Trừ vắng học: <strong className="text-slate-800 font-mono">-{absenceDeductions}đ</strong></span>
                         ) : (
                           <span className="text-amber-600 font-semibold flex items-center gap-1">
                             <AlertTriangle className="h-3.5 w-3.5" />
@@ -2090,47 +2106,48 @@ export default function StudentPortal({
                               const clsObj = classes.find(c => c.id === rec.classSectionId);
                               const formattedTime = new Date(rec.timestamp).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
                               const formattedDate = new Date(rec.timestamp).toLocaleDateString('vi-VN');
+                              const recDate = rec.sessionDate || formattedDate;
+                              const totalP =
+                                rec.totalPeriods ||
+                                countSessionPeriods(clsObj?.lessonSessions?.find(x => x.date === rec.sessionDate)?.timeSlot || rec.sessionTimeSlot);
+                              const conclusion = describeAttendance(rec, totalP);
+                              const headStatus = rec.checkInStatus || rec.status;
+                              const absentP = rec.absentPeriods || 0;
 
                               return (
                                 <tr key={rec.id} className="hover:bg-slate-50/40">
                                   <td className="px-4 py-3.5 align-middle text-center font-bold text-slate-900">{clsObj ? clsObj.name : rec.classSectionId}</td>
-                                  <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap">{rec.sessionDate || formattedDate}</td>
+                                  <td className="px-4 py-3.5 align-middle text-center font-mono whitespace-nowrap">{recDate}</td>
                                   <td className="px-4 py-3.5 align-middle text-center text-indigo-700 font-bold font-mono whitespace-nowrap">{formattedTime}</td>
                                   <td className="px-4 py-3.5 align-middle text-center text-slate-600 text-[11px]">
-                                    {rec.status === 'ABSENT' ? (
-                                      <span className="text-red-500 font-semibold block">✖ Chưa có mặt đầu giờ</span>
+                                    {headStatus === 'ABSENT' ? (
+                                      <span className="text-red-500 font-semibold block">✖ Vắng đầu giờ{rec.isExcused ? ' (có phép)' : ''}</span>
                                     ) : (
                                       <div className="space-y-0.5">
-                                        <span className="text-emerald-700 font-semibold block">✓ Có mặt đầu giờ</span>
+                                        <span className={`${headStatus === 'LATE' ? 'text-amber-700' : 'text-emerald-700'} font-semibold block`}>
+                                          {headStatus === 'LATE' ? `⏰ Đi muộn ${rec.lateMinutes ?? 0} phút` : '✓ Có mặt đầu giờ'}
+                                        </span>
                                         <span className="text-slate-400 text-[10px] block italic text-center">
-                                          ({rec.verifiedMethod === 'FACIAL_LIVENESS' ? 'FaceID 3D Liveness' : 'Duyệt tay'})
+                                          ({rec.verifiedMethod === 'FACIAL_LIVENESS' ? 'Nhận diện khuôn mặt' : 'Giảng viên điểm danh'})
                                         </span>
                                       </div>
                                     )}
                                   </td>
                                   <td className="px-4 py-3.5 align-middle text-center text-slate-600 whitespace-nowrap">
-                                    {rec.status === 'ABSENT' ? (
-                                      <span className="text-red-500 font-semibold">✖ Vắng mặt cuối giờ</span>
+                                    {headStatus === 'ABSENT' ? (
+                                      <span className="text-slate-400 font-semibold">Vắng cả buổi</span>
+                                    ) : rec.status === 'ABSENT' || absentP > 0 ? (
+                                      <span className="text-red-500 font-semibold">
+                                        ✖ Vắng {rec.status === 'ABSENT' ? totalP || '' : absentP}{totalP ? `/${totalP}` : ''} tiết
+                                      </span>
                                     ) : (
-                                      <span className="text-emerald-700 font-semibold">✓ Khảo sát có mặt cuối giờ</span>
+                                      <span className="text-emerald-700 font-semibold">✓ Có mặt đủ{totalP ? ` ${totalP}/${totalP} tiết` : ''}</span>
                                     )}
                                   </td>
                                   <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
-                                    {rec.status === 'PRESENT' && (
-                                      <span className="inline-block bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-md text-[10px] font-bold border border-emerald-200">
-                                        CÓ MẶT ĐÚNG GIỜ
-                                      </span>
-                                    )}
-                                    {rec.status === 'LATE' && (
-                                      <span className="inline-block bg-amber-50 text-amber-700 px-2.5 py-1 rounded-md text-[10px] font-bold border border-amber-200">
-                                        ĐI MUỘN ({rec.lateMinutes ?? 15} phút)
-                                      </span>
-                                    )}
-                                    {rec.status === 'ABSENT' && (
-                                      <span className={`inline-block px-2.5 py-1 rounded-md text-[10px] font-bold border ${rec.isExcused ? 'bg-teal-50 text-teal-700 border-teal-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                                        VẮNG {rec.isExcused ? 'CÓ PHÉP' : 'KHÔNG PHÉP'}
-                                      </span>
-                                    )}
+                                    <span className={`inline-block px-2.5 py-1 rounded-md text-[10px] font-bold border whitespace-normal leading-snug ${CONCLUSION_TONE_CLASS[conclusion.tone]}`}>
+                                      {conclusion.text}
+                                    </span>
                                   </td>
                                 </tr>
                               );
@@ -2700,7 +2717,7 @@ export default function StudentPortal({
                   }
 
                   // Sort by date
-                  allSessions.sort((a, b) => a.session.date.localeCompare(b.session.date));
+                  allSessions.sort((a, b) => compareSessionTime(a.session, b.session));
 
                   // Calculate relative Mon for Week 1 using safe local parts constructor
                   const firstDateStr = allSessions[0].session.date;
@@ -2751,7 +2768,7 @@ export default function StudentPortal({
                                 // Find and sort matching sessions strictly by timeslot sequentially
                                 const daysSessions = weekSessions
                                   .filter(s => s.session.date === dateStr)
-                                  .sort((a, b) => a.session.timeSlot.localeCompare(b.session.timeSlot));
+                                  .sort((a, b) => firstPeriodOf(a.session.timeSlot) - firstPeriodOf(b.session.timeSlot));
 
                                 return (
                                   <div key={realIdx} className={`rounded-xl p-3 border min-h-[240px] h-auto pb-4 flex flex-col justify-between transition ${daysSessions.length > 0 ? 'bg-indigo-50/40 border-indigo-200' : 'bg-slate-50/50 border-slate-100 border-dashed'}`}>

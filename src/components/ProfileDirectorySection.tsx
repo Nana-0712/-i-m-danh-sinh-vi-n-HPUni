@@ -37,6 +37,7 @@ import {
 } from '../lib/accountLock.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 import AvatarImage from './AvatarImage.tsx';
+import { sortPeople, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import { normalizeAvatarUrl, compressAvatarFileToDataUrl } from '../lib/imageUrl.ts';
 import {
@@ -98,6 +99,8 @@ export default function ProfileDirectorySection({
   const [classFilter, setClassFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [lockFilter, setLockFilter] = useState<'ALL' | 'OPEN' | 'LOCKED'>('ALL');
+  // Thứ tự hiển thị: mặc định theo họ tên A → Z
+  const [sortMode, setSortMode] = useState<PersonSortMode>('NAME_ASC');
 
   // Create Modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -867,7 +870,7 @@ export default function ProfileDirectorySection({
   };
 
   // Filtered Lists
-  const filteredStudents = students.filter((st) => {
+  const filteredStudents = sortPeople(students.filter((st) => {
     const lockInfo = computeStudentLockState(st);
     // Xét tất cả chương trình đào tạo (ngành chính + chương trình 2, 3...)
     const programs = getStudentPrograms(st);
@@ -902,9 +905,9 @@ export default function ProfileDirectorySection({
       matchStatus &&
       matchLock
     );
-  });
+  }), sortMode);
 
-  const filteredTeachers = teachers.filter((tc) => {
+  const filteredTeachers = sortPeople(teachers.filter((tc) => {
     const lockInfo = computeTeacherLockState(tc);
     const q = searchQuery.trim().toLowerCase();
     const resolvedUsername = resolveTeacherUsername(tc, departments).toLowerCase();
@@ -921,7 +924,7 @@ export default function ProfileDirectorySection({
       (lockFilter === 'OPEN' && !lockInfo.isLocked) ||
       (lockFilter === 'LOCKED' && lockInfo.isLocked);
     return matchSearch && matchDept && matchStatus && matchLock;
-  });
+  }), sortMode);
 
   const getTeacherClasses = (teacherId: string) =>
     classSections.filter(
@@ -1189,6 +1192,17 @@ export default function ProfileDirectorySection({
               <option value="LOCKED">Đang bị khóa</option>
             </select>
 
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as PersonSortMode)}
+              className="w-full px-3 py-2 border border-slate-200 bg-white rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              title="Thứ tự sắp xếp"
+            >
+              {PERSON_SORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>Sắp xếp: {o.label}</option>
+              ))}
+            </select>
+
             {mode === 'student' &&
               (searchQuery ||
                 deptFilter !== 'ALL' ||
@@ -1221,10 +1235,10 @@ export default function ProfileDirectorySection({
             <table className="w-full text-center text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-                  <th className="px-4 py-3.5 w-20 text-center whitespace-nowrap">Ảnh thẻ</th>
                   <th className="px-4 py-3.5 w-28 text-center whitespace-nowrap">Mã SV</th>
                   <th className="px-4 py-3.5 min-w-[160px] text-center">Họ tên</th>
                   <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Lớp</th>
+                  <th className="px-4 py-3.5 w-20 text-center whitespace-nowrap">Khóa</th>
                   <th className="px-4 py-3.5 min-w-[180px] text-center">Khoa / Chuyên ngành</th>
                   <th className="px-4 py-3.5 w-36 text-center whitespace-nowrap">Trạng thái học tập</th>
                   <th className="px-4 py-3.5 w-28 text-center whitespace-nowrap">Tài khoản</th>
@@ -1243,21 +1257,6 @@ export default function ProfileDirectorySection({
                         lockInfo.isLocked ? 'bg-red-50/20' : ''
                       }`}
                     >
-                      <td className="px-4 py-3.5 align-middle text-center">
-                        <AvatarImage
-                          src={st.avatarUrl}
-                          alt={`Ảnh thẻ ${st.name}`}
-                          className="h-11 w-11 rounded-lg object-cover border border-slate-200 bg-slate-100 mx-auto"
-                          fallback={
-                            <div
-                              className="h-11 w-11 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 mx-auto"
-                              title="Sinh viên chưa cập nhật ảnh thẻ"
-                            >
-                              <User className="h-5 w-5" />
-                            </div>
-                          }
-                        />
-                      </td>
                       <td className="px-4 py-3.5 align-middle text-center font-mono font-bold text-slate-900 whitespace-nowrap">{st.id}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-bold text-slate-900">{st.name}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-medium text-slate-700 whitespace-nowrap">
@@ -1267,6 +1266,9 @@ export default function ProfileDirectorySection({
                             +{(st.extraPrograms || []).length} chương trình học thêm
                           </div>
                         )}
+                      </td>
+                      <td className="px-4 py-3.5 align-middle text-center font-semibold text-slate-700 whitespace-nowrap">
+                        {extractCohort(st.classId, st.cohort) || <span className="text-slate-400">—</span>}
                       </td>
                       <td className="px-4 py-3.5 align-middle text-center text-slate-600">
                         <div>{st.department || '—'}</div>
@@ -1368,9 +1370,7 @@ export default function ProfileDirectorySection({
             <table className="w-full text-center text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-                  <th className="px-4 py-3.5 w-20 text-center whitespace-nowrap">Ảnh thẻ</th>
                   <th className="px-4 py-3.5 w-24 text-center whitespace-nowrap">Mã GV</th>
-                  <th className="px-4 py-3.5 min-w-[170px] text-center whitespace-nowrap">Tên đăng nhập</th>
                   <th className="px-4 py-3.5 min-w-[180px] text-center">Họ tên</th>
                   <th className="px-4 py-3.5 min-w-[160px] text-center">Khoa</th>
                   <th className="px-4 py-3.5 w-40 text-center whitespace-nowrap">Trạng thái công tác</th>
@@ -1384,8 +1384,6 @@ export default function ProfileDirectorySection({
                   const lockInfo = computeTeacherLockState(tc);
                   const teachingCount = getTeacherClasses(tc.id).length;
                   const formattedTeacherName = formatTeacherNameWithTitle(tc.name, tc.degree) || tc.name;
-                  const resolvedUsername = resolveTeacherUsername(tc, departments);
-
                   return (
                     <tr
                       key={tc.id}
@@ -1394,23 +1392,7 @@ export default function ProfileDirectorySection({
                         lockInfo.isLocked ? 'bg-red-50/20' : ''
                       }`}
                     >
-                      <td className="px-4 py-3.5 align-middle text-center">
-                        <AvatarImage
-                          src={tc.avatarUrl}
-                          alt={`Ảnh thẻ ${formattedTeacherName}`}
-                          className="h-11 w-11 rounded-lg object-cover border border-slate-200 bg-slate-100 mx-auto"
-                          fallback={
-                            <div
-                              className="h-11 w-11 rounded-lg border border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-slate-300 mx-auto"
-                              title="Giảng viên chưa cập nhật ảnh thẻ"
-                            >
-                              <User className="h-5 w-5" />
-                            </div>
-                          }
-                        />
-                      </td>
                       <td className="px-4 py-3.5 align-middle text-center font-mono font-bold text-slate-900 whitespace-nowrap">{tc.id}</td>
-                      <td className="px-4 py-3.5 align-middle text-center font-mono text-slate-700 whitespace-nowrap">{resolvedUsername}</td>
                       <td className="px-4 py-3.5 align-middle text-center font-bold text-slate-900">{formattedTeacherName}</td>
                       <td className="px-4 py-3.5 align-middle text-center text-slate-600">{tc.department || '—'}</td>
                       <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
@@ -1481,7 +1463,7 @@ export default function ProfileDirectorySection({
 
                 {filteredTeachers.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="p-10 text-center text-slate-400">
+                    <td colSpan={7} className="p-10 text-center text-slate-400">
                       Không tìm thấy hồ sơ giảng viên nào phù hợp bộ lọc.
                     </td>
                   </tr>

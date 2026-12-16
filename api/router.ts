@@ -567,7 +567,7 @@ function classSessionsWithEnd(cls: Doc) {
   const [y, m, d] = String(cls.startDate || '').split('-').map(Number);
   if (!parts.length || !y || !m || !d) return [];
   const total = Math.max(1, Number(cls.totalSessions) || 15);
-  const out: Array<{ lessonNumber: number; date: string; timeSlot: string; endAtMs: number }> = [];
+  const out: Array<{ lessonNumber: number; date: string; timeSlot: string; endAtMs: number; periodCount: number }> = [];
   for (let week = 0; week < total; week++) {
     for (let i = 0; i < parts.length; i++) {
       const lessonNumber = week * parts.length + i + 1;
@@ -583,7 +583,7 @@ function classSessionsWithEnd(cls: Doc) {
       const [eh, em] = (table[periods[periods.length - 1]] || '19:20').split(':').map(Number);
       const endAtMs = Date.UTC(yy, mm - 1, dd, eh - VN_OFFSET_HOURS, em);
       const timeSlot = periods.length === 1 ? `Tiết ${periods[0]}` : `Tiết ${periods[0]}-${periods[periods.length - 1]}`;
-      out.push({ lessonNumber, date: `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`, timeSlot, endAtMs });
+      out.push({ lessonNumber, date: `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`, timeSlot, endAtMs, periodCount: periods.length });
     }
   }
   return out;
@@ -616,21 +616,37 @@ async function autoFinalizeEndedSessions(db: Db, force = false) {
     for (const s of due) {
       for (const st of enrolled) {
         const rec = records.find((r) => r.studentId === st.id && recordDateVN(r) === s.date);
-        const checkedOut = rec?.checkOutStatus === 'PRESENT'; // giảng viên đã tích "có mặt cuối giờ"
+        const total = s.periodCount;
         if (rec) {
           if (rec.finalized !== false) continue; // đã chốt từ trước
-          // Đầu giờ: null = chưa điểm danh đầu giờ (bản ghi chỉ có dấu tích cuối giờ)
+          // Đầu giờ: null = chưa điểm danh đầu giờ (bản ghi chỉ có dữ liệu cuối giờ)
           const checkIn: string | null = rec.checkInStatus || (rec.status === 'ABSENT' && !rec.isExcused ? null : rec.status);
           const excused = checkIn === 'ABSENT' && Boolean(rec.isExcused);
-          // Có mặt + cuối giờ ✓ = Có mặt; Muộn + cuối giờ ✓ = Đến muộn; Vắng có phép = Vắng có phép; còn lại = Vắng không phép
-          const finalStatus = excused ? 'ABSENT' : checkedOut && (checkIn === 'PRESENT' || checkIn === 'LATE') ? checkIn : 'ABSENT';
+          // Số tiết vắng giảng viên nhập ở cột Cuối giờ (để trống = 0 = có mặt đủ)
+          const k = Math.max(0, Math.min(total, Math.floor(Number(rec.absentPeriods) || 0)));
+          // Đầu giờ vắng / chưa điểm danh -> vắng cả buổi; vắng đủ số tiết -> vắng không phép
+          let finalStatus: string;
+          let absentPeriods: number;
+          if (checkIn === null || checkIn === 'ABSENT') {
+            finalStatus = 'ABSENT';
+            absentPeriods = total;
+          } else if (total > 0 && k >= total) {
+            finalStatus = 'ABSENT';
+            absentPeriods = total;
+          } else {
+            finalStatus = checkIn;
+            absentPeriods = k;
+          }
           await db.set('attendanceRecords', toDocId(String(rec.id)), {
             ...stripMeta(rec),
             status: finalStatus,
             lateMinutes: finalStatus === 'LATE' ? rec.lateMinutes ?? 0 : undefined,
             checkInStatus: checkIn || 'ABSENT',
-            checkOutStatus: checkedOut ? 'PRESENT' : 'ABSENT',
+            checkOutStatus: absentPeriods === 0 ? 'PRESENT' : 'ABSENT',
             isExcused: finalStatus === 'ABSENT' ? excused : undefined,
+            excuseReason: finalStatus === 'ABSENT' && excused ? rec.excuseReason : undefined,
+            absentPeriods,
+            totalPeriods: total,
             sessionDate: s.date,
             finalized: true,
             updatedByUid: 'SYSTEM:auto-finalize',
@@ -646,6 +662,8 @@ async function autoFinalizeEndedSessions(db: Db, force = false) {
             isExcused: false,
             checkInStatus: 'ABSENT',
             checkOutStatus: 'ABSENT',
+            absentPeriods: total,
+            totalPeriods: total,
             verifiedMethod: 'MANUAL_LECTURER',
             latitude: 0,
             longitude: 0,
@@ -857,6 +875,10 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
         await db.set(col, docId, {
           ...entity,
           checkOutStatus: existing?.checkOutStatus,
+          // Số tiết vắng, lý do vắng chỉ giảng viên nhập
+          absentPeriods: existing?.absentPeriods,
+          totalPeriods: existing?.totalPeriods,
+          excuseReason: existing?.excuseReason,
           finalized: false,
           ...audit,
         });
@@ -900,6 +922,10 @@ async function handleSave(db: Db, actor: Actor, body: Doc) {
     if (cls && cls.status === 'CLOSED') throw new HttpError(403, 'Lớp học phần này đã bị khóa.');
     if (col === 'faceRecognitionLogs' && cls && !lecturerTeaches(cls, actorId)) {
       throw new HttpError(403, 'Bạn chỉ được ghi nhật ký lớp học phần mình phụ trách.');
+    }
+    // Buổi học đã chốt: nhật ký bị khóa, chỉ được xem
+    if (col === 'attendanceRecords' && existing && existing.finalized !== false) {
+      throw new HttpError(403, 'Buổi học này đã được chốt số liệu, nhật ký điểm danh chỉ được xem.');
     }
     await db.set(col, docId, { ...entity, ...audit });
     return { ok: true };

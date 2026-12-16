@@ -20,6 +20,7 @@ import AdminClassesManager from './AdminClassesManager.tsx';
 import ProfileDirectorySection from './ProfileDirectorySection.tsx';
 import PermissionsManagerSection from './PermissionsManagerSection.tsx';
 import { exportTableToExcel } from '../lib/excelExport.ts';
+import { naturalCompare } from '../lib/sorting.ts';
 
 export type OrganizationAccountViewMode =
   | 'departments'
@@ -274,7 +275,8 @@ export default function OrganizationAccountsSection({
       (deptStatusFilter === 'ACTIVE' && !d.isLocked) ||
       (deptStatusFilter === 'LOCKED' && Boolean(d.isLocked));
     return matchSearch && matchStatus;
-  });
+  // Sắp xếp theo mã khoa (số so như số: 1, 2, ..., 10)
+  }).sort((a, b) => naturalCompare(a.code, b.code) || naturalCompare(a.name, b.name));
 
   const handleExportDepartmentsExcel = async () => {
     await exportTableToExcel({

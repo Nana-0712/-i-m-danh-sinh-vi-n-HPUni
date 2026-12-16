@@ -15,7 +15,15 @@ import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
 import { changeOwnPasswordRequest } from '../lib/serverApi.ts';
-import { isAttendanceFinalized, getCheckInStatus, resolveAttendanceConclusion } from '../lib/attendanceFinal.ts';
+import {
+  isAttendanceFinalized,
+  getCheckInStatus,
+  resolveAttendanceConclusion,
+  countSessionPeriods,
+  parseAbsentPeriodsInput,
+  describeAttendance,
+  CONCLUSION_TONE_CLASS,
+} from '../lib/attendanceFinal.ts';
 import { getPasswordStrengthError, isStrongPassword } from '../lib/passwordStrength.ts';
 import { formatTeacherNameWithTitle } from '../lib/accountLock.ts';
 import {
@@ -46,6 +54,8 @@ import {
 } from '../lib/attendanceScoring.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import { getClassSemesterParts } from '../lib/semester.ts';
+import { compareSessionTime, firstPeriodOf, splitScheduleString, sortPeople } from '../lib/sorting.ts';
+import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 
 export { getPeriodsFromTimeSlot, getPeriodTimeRange };
 
@@ -93,6 +103,13 @@ export default function LecturerPortal({
   const [filterSubjectId, setFilterSubjectId] = useState('');
   const [filterClassId, setFilterClassId] = useState('');
   const [searchStudentTerm, setSearchStudentTerm] = useState('');
+  // Bộ lọc mới: tuần học, khoảng thời gian, trạng thái (Vắng mặt -> Có phép / Không phép), chế độ xem
+  const [filterWeek, setFilterWeek] = useState('');
+  const [filterFromDate, setFilterFromDate] = useState('');
+  const [filterToDate, setFilterToDate] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [filterAbsenceType, setFilterAbsenceType] = useState('');
+  const [historyViewMode, setHistoryViewMode] = useState<'DETAIL' | 'SUMMARY'>('DETAIL');
 
   // Find classes taught by this lecturer (primary or co-lecturer)
   const myClasses = classes.filter(c => c.teacherId === teacher.id || (c.teacherIds || []).includes(teacher.id));
@@ -115,6 +132,13 @@ export default function LecturerPortal({
     ? getAttendanceWindowStatus(todaySessionOfActiveClass.date, todaySessionOfActiveClass.timeSlot, nowDate)
     : null;
   const isTodaySessionFinalized = todaySessionOfActiveClass?.status === 'COMPLETED';
+  // Tổng số tiết của buổi học hôm nay (giới hạn ô nhập số tiết vắng)
+  const todayTotalPeriods = countSessionPeriods(todaySessionOfActiveClass?.timeSlot);
+  // Buổi học tiếp theo của lớp (hiển thị sau khi đã chốt số liệu hôm nay)
+  const nextSessionOfActiveClass =
+    [...(activeClassDetails?.lessonSessions || [])]
+      .filter(s => s.date > todayStrGlobal)
+      .sort((a, b) => compareSessionTime(a, b))[0] || null;
   const isClassSessionStarted = Boolean(todaySessionOfActiveClass && todayWindow && nowTick >= todayWindow.startAt.getTime());
 
   // Filter attendance logs matching the current lecturer's classes
@@ -156,8 +180,11 @@ export default function LecturerPortal({
     return `${d.toLocaleTimeString('vi-VN')} - ${d.toLocaleDateString('vi-VN')}`;
   };
 
-  // End of class manual check-in checkboxes
-  const [endClassChecked, setEndClassChecked] = useState<Record<string, boolean>>({});
+  // Cột Cuối giờ: số tiết vắng giảng viên nhập (chuỗi đang gõ) + thông báo lỗi nhập
+  const [absentInput, setAbsentInput] = useState<Record<string, string>>({});
+  const [absentInputError, setAbsentInputError] = useState<Record<string, string>>({});
+  // Lý do vắng có phép (đầu giờ) đang gõ
+  const [reasonInput, setReasonInput] = useState<Record<string, string>>({});
   // Danh dau "co phep" cho tung sinh vien trong bang tong hop kiem duyet
   const [excusedMarkMap, setExcusedMarkMap] = useState<Record<string, boolean>>({});
   const [endClassSavingMsg, setEndClassSavingMsg] = useState('');
@@ -304,18 +331,22 @@ export default function LecturerPortal({
   useEffect(() => {
     if (!activeClassDetails) return;
     const classStudents = students.filter(s => (s.enrolledClassIds || []).includes(activeClassDetails.id));
-    const initialChecked: Record<string, boolean> = {};
+    const initialAbsent: Record<string, string> = {};
+    const initialReason: Record<string, string> = {};
     const initialExcused: Record<string, boolean> = {};
 
     classStudents.forEach(stu => {
       const todayLogs = attendanceRecords.filter(r => r.studentId === stu.id && r.classSectionId === activeClassDetails.id);
       const todayRec = todayLogs.find(r => r.sessionDate === todayStrGlobal || new Date(r.timestamp).toISOString().split('T')[0] === todayStrGlobal);
 
-      initialChecked[stu.id] = todayRec?.checkOutStatus === 'PRESENT';
+      initialAbsent[stu.id] = todayRec?.absentPeriods ? String(todayRec.absentPeriods) : '';
+      initialReason[stu.id] = todayRec?.excuseReason || '';
       initialExcused[stu.id] = Boolean(todayRec?.status === 'ABSENT' && todayRec.isExcused);
     });
 
-    setEndClassChecked(initialChecked);
+    setAbsentInput(initialAbsent);
+    setAbsentInputError({});
+    setReasonInput(initialReason);
     setExcusedMarkMap(initialExcused);
     syncedClassKeyRef.current = `${activeClassDetails.id}_${todayStrGlobal}`;
   }, [activeClassDetails?.id, todayStrGlobal]);
@@ -332,19 +363,22 @@ export default function LecturerPortal({
     const classStudents = students.filter(s => (s.enrolledClassIds || []).includes(activeClassDetails.id));
     const todayStr = new Date().toISOString().split('T')[0];
     const todaySession = activeClassDetails.lessonSessions?.find(s => s.date === todayStr);
-    const currentCheckedSnapshot = { ...endClassChecked };
+    const totalPeriods = countSessionPeriods(todaySession?.timeSlot);
 
     classStudents.forEach(stu => {
       if (stu.isLocked) return;
 
-      const isChecked = Boolean(currentCheckedSnapshot[stu.id]);
-      const checkOutStatus: 'PRESENT' | 'ABSENT' = isChecked ? 'PRESENT' : 'ABSENT';
       const todayLogs = attendanceRecords.filter(r => r.studentId === stu.id && r.classSectionId === activeClassDetails.id);
       const todayRec = todayLogs.find(r => r.sessionDate === todayStr || new Date(r.timestamp).toISOString().split('T')[0] === todayStr);
 
       const checkIn = getCheckInStatus(todayRec);
       const checkInExcused = Boolean(todayRec && checkIn === 'ABSENT' && todayRec.isExcused);
-      const result = resolveAttendanceConclusion(checkIn, checkInExcused, isChecked);
+      // Số tiết vắng: ưu tiên ô đang nhập hợp lệ, nếu chưa có thì lấy giá trị đã lưu trên máy chủ
+      const typed = absentInput[stu.id];
+      const parsedTyped = typed !== undefined ? parseAbsentPeriodsInput(typed, totalPeriods) : null;
+      const absentPeriods = parsedTyped && parsedTyped.ok ? parsedTyped.value : todayRec?.absentPeriods ?? 0;
+      const result = resolveAttendanceConclusion(checkIn, checkInExcused, absentPeriods, totalPeriods);
+      const reason = (reasonInput[stu.id] ?? todayRec?.excuseReason ?? '').trim();
 
       if (todayRec) {
         onAddManualAttendance({
@@ -353,7 +387,10 @@ export default function LecturerPortal({
           isExcused: result.status === 'ABSENT' ? result.isExcused : undefined,
           lateMinutes: result.status === 'LATE' ? (todayRec.lateMinutes ?? 0) : undefined,
           checkInStatus: checkIn ?? 'ABSENT',
-          checkOutStatus,
+          checkOutStatus: result.absentPeriods === 0 ? 'PRESENT' : 'ABSENT',
+          absentPeriods: result.absentPeriods,
+          totalPeriods,
+          excuseReason: result.isExcused ? reason : undefined,
           sessionDate: todayStr,
           finalized: true,
         });
@@ -366,7 +403,9 @@ export default function LecturerPortal({
           status: 'ABSENT',
           isExcused: false,
           checkInStatus: 'ABSENT',
-          checkOutStatus,
+          checkOutStatus: 'ABSENT',
+          absentPeriods: totalPeriods,
+          totalPeriods,
           verifiedMethod: 'MANUAL_LECTURER',
           latitude: 0,
           longitude: 0,
@@ -385,7 +424,6 @@ export default function LecturerPortal({
       onUpdateClass({ ...activeClassDetails, lessonSessions: updatedSessions });
     }
 
-    setEndClassChecked(currentCheckedSnapshot);
     setTimeout(() => {
       setEndClassSavingMsg(
         isAuto
@@ -930,27 +968,170 @@ export default function LecturerPortal({
     setConfirmPassword('');
   };
 
+  // ===================== NHẬT KÝ ĐIỂM DANH CHI TIẾT: BỘ LỌC =====================
+  const toLocalDateKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const recordDateKey = (rec: AttendanceRecord) => rec.sessionDate || toLocalDateKey(new Date(rec.timestamp));
+  const formatDateVN = (key: string) => key.split('-').reverse().join('/');
+
+  // Lớp học phần trong phạm vi lọc (theo học phần / lớp đã chọn)
+  const historyScopeClasses = myClasses.filter(
+    c => (!filterSubjectId || c.courseId === filterSubjectId) && (!filterClassId || c.id === filterClassId)
+  );
+
+  // Tuần học: tuần 1 = tuần (thứ 2 - chủ nhật) có buổi học đầu tiên của các lớp trong phạm vi lọc
+  const historyWeeks = (() => {
+    const dates = historyScopeClasses
+      .flatMap(c => (c.lessonSessions || []).map(sess => sess.date))
+      .filter(Boolean)
+      .sort();
+    if (dates.length === 0) return [] as { key: string; label: string; start: string; end: string }[];
+    const mondayOf = (key: string) => {
+      const [y, m, d] = key.split('-').map(Number);
+      const dt = new Date(y, m - 1, d, 12);
+      const diff = (dt.getDay() + 6) % 7;
+      dt.setDate(dt.getDate() - diff);
+      return dt;
+    };
+    const first = mondayOf(dates[0]);
+    const seen = new Map<string, { key: string; label: string; start: string; end: string }>();
+    dates.forEach(key => {
+      const mon = mondayOf(key);
+      const startKey = toLocalDateKey(mon);
+      if (seen.has(startKey)) return;
+      const sun = new Date(mon);
+      sun.setDate(sun.getDate() + 6);
+      const idx = Math.round((mon.getTime() - first.getTime()) / (7 * 86400000)) + 1;
+      const endKey = toLocalDateKey(sun);
+      seen.set(startKey, {
+        key: startKey,
+        start: startKey,
+        end: endKey,
+        label: `Tuần ${idx} (${formatDateVN(startKey).slice(0, 5)} – ${formatDateVN(endKey).slice(0, 5)})`,
+      });
+    });
+    return [...seen.values()];
+  })();
+  const selectedWeek = historyWeeks.find(w => w.key === filterWeek) || null;
+
+  const matchHistoryStudent = (stu: Student | undefined) => {
+    const q = searchStudentTerm.trim().toLowerCase();
+    if (!q) return true;
+    return Boolean(stu && (stu.id.toLowerCase().includes(q) || stu.name.toLowerCase().includes(q)));
+  };
+  const matchHistoryTime = (rec: AttendanceRecord) => {
+    const key = recordDateKey(rec);
+    if (selectedWeek && (key < selectedWeek.start || key > selectedWeek.end)) return false;
+    if (filterFromDate && key < filterFromDate) return false;
+    if (filterToDate && key > filterToDate) return false;
+    return true;
+  };
+  const matchHistoryStatus = (rec: AttendanceRecord) => {
+    if (!filterStatus) return true;
+    if (filterStatus === 'Có mặt') return rec.status === 'PRESENT';
+    if (filterStatus === 'Đi muộn') return rec.status === 'LATE';
+    if (rec.status !== 'ABSENT') return false;
+    if (filterAbsenceType === 'Có phép') return Boolean(rec.isExcused);
+    if (filterAbsenceType === 'Không phép') return !rec.isExcused;
+    return true;
+  };
+  const historyScopeClassIds = new Set(historyScopeClasses.map(c => c.id));
+  const filteredHistoryLogs = myAttendanceRecords
+    .filter(
+      rec =>
+        historyScopeClassIds.has(rec.classSectionId) &&
+        matchHistoryStudent(getStudentInfo(rec.studentId)) &&
+        matchHistoryTime(rec) &&
+        matchHistoryStatus(rec)
+    )
+    .sort((a, b) => recordDateKey(b).localeCompare(recordDateKey(a)) || new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  // Tổng số tiết của buổi học ứng với một bản ghi (bản ghi cũ chưa lưu totalPeriods)
+  const totalPeriodsOfRecord = (rec: AttendanceRecord) => {
+    if (rec.totalPeriods) return rec.totalPeriods;
+    const cls = classes.find(c => c.id === rec.classSectionId);
+    const sess = cls?.lessonSessions?.find(x => x.date === recordDateKey(rec));
+    return countSessionPeriods(sess?.timeSlot || rec.sessionTimeSlot);
+  };
+  const describeRecord = (rec: AttendanceRecord) => describeAttendance(rec, totalPeriodsOfRecord(rec));
+
+  // Bảng tổng hợp chuyên cần của toàn bộ sinh viên thuộc lớp học phần được chọn
+  const attendanceSummaryRows = (() => {
+    if (!filterClassId) return [];
+    const cls = classes.find(c => c.id === filterClassId);
+    if (!cls) return [];
+    const enrolled = sortPeople(
+      students.filter(st => (st.enrolledClassIds || []).includes(cls.id) && matchHistoryStudent(st)),
+      'NAME_ASC'
+    );
+    return enrolled.map(st => {
+      const recs = myAttendanceRecords
+        .filter(r => r.classSectionId === cls.id && r.studentId === st.id && matchHistoryTime(r))
+        .map(r => ({ ...r, totalPeriods: totalPeriodsOfRecord(r) }));
+      const present = recs.filter(r => r.status === 'PRESENT').length;
+      const late = recs.filter(r => r.status === 'LATE').length;
+      const excused = recs.filter(r => r.status === 'ABSENT' && r.isExcused).length;
+      const unexcused = recs.filter(r => r.status === 'ABSENT' && !r.isExcused).length;
+      const absentPeriods = recs.reduce(
+        (sum, r) => sum + (r.status === 'ABSENT' ? r.absentPeriods ?? r.totalPeriods ?? 0 : r.absentPeriods || 0),
+        0
+      );
+      const totalPeriods = recs.reduce((sum, r) => sum + (r.totalPeriods || 0), 0);
+      return {
+        student: st,
+        sessions: recs.length,
+        present,
+        late,
+        excused,
+        unexcused,
+        absentPeriods,
+        totalPeriods,
+        score: recs.length > 0 ? calculateAttendanceScore(recs) : null,
+        rate: recs.length > 0 ? Math.round(((present + late) / recs.length) * 100) : null,
+      };
+    });
+  })();
+
+  const resetHistoryFilters = () => {
+    setSearchStudentTerm('');
+    setFilterSubjectId('');
+    setFilterClassId('');
+    setFilterWeek('');
+    setFilterFromDate('');
+    setFilterToDate('');
+    setFilterStatus('');
+    setFilterAbsenceType('');
+  };
+
+  // Hộp phóng to ảnh điểm danh (dùng chung cho bảng kiểm diện và nhật ký chi tiết)
+  const zoomPhotoModal = zoomPhoto ? (
+    <div className="fixed inset-0 z-[80] bg-slate-950/75 flex items-center justify-center p-4" onClick={() => setZoomPhoto(null)}>
+      <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden" onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-100">
+          <p className="text-sm font-extrabold text-slate-900">Ảnh điểm danh đầu giờ</p>
+          <p className="text-xs text-slate-500">
+            {zoomPhoto.name} ({zoomPhoto.id}) — lúc{' '}
+            {new Date(zoomPhoto.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}{' '}
+            ngày {new Date(zoomPhoto.time).toLocaleDateString('vi-VN')}
+          </p>
+        </div>
+        <img src={zoomPhoto.url} alt={`Ảnh điểm danh ${zoomPhoto.name}`} className="w-full max-h-[65vh] object-contain bg-slate-900" />
+        <div className="p-3 flex justify-end">
+          <button
+            type="button"
+            onClick={() => setZoomPhoto(null)}
+            className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // EXPORT TO REAL XLSX WITH TITLE & AUTO ROW HEIGHT
   const handleExportExcel = async () => {
-    const expLogs = myAttendanceRecords
-      .filter(rec => {
-        const cls = classes.find(c => c.id === rec.classSectionId);
-        const studentObj = getStudentInfo(rec.studentId);
-        const q = searchStudentTerm.trim().toLowerCase();
-
-        const matchSubject = !filterSubjectId || (cls && cls.courseId === filterSubjectId);
-        const matchClass = !filterClassId || rec.classSectionId === filterClassId;
-        const matchSearch =
-          !q ||
-          (studentObj &&
-            (studentObj.name.toLowerCase().includes(q) ||
-              studentObj.id.toLowerCase().includes(q) ||
-              (studentObj.classId || '').toLowerCase().includes(q))) ||
-          (cls && (cls.name.toLowerCase().includes(q) || cls.id.toLowerCase().includes(q)));
-
-        return matchSubject && matchClass && matchSearch;
-      })
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    const expLogs = filteredHistoryLogs;
 
     const teacherDisplay = formatTeacherNameWithTitle(teacher.name, teacher.degree) || teacher.name;
 
@@ -972,13 +1153,17 @@ export default function LecturerPortal({
         { header: 'Trạng thái', key: 'status', align: 'center', minWidth: 16, maxWidth: 22 },
         { header: 'Muộn (Phút)', key: 'lateMinutes', align: 'center', minWidth: 13, maxWidth: 15 },
         { header: 'Vắng có phép', key: 'isExcused', align: 'center', minWidth: 14, maxWidth: 18 },
+        { header: 'Số tiết vắng', key: 'absentPeriods', align: 'center', minWidth: 13, maxWidth: 16 },
+        { header: 'Kết luận', key: 'conclusion', align: 'left', minWidth: 28, maxWidth: 48 },
       ],
       rows: expLogs.map((rec, idx) => {
         const studentObj = getStudentInfo(rec.studentId);
         const cls = classes.find(c => c.id === rec.classSectionId);
         const semParts = cls ? getClassSemesterParts(cls) : { term: '', academicYear: '' };
         const statusVN = rec.status === 'PRESENT' ? 'Có mặt' : rec.status === 'LATE' ? 'Đi muộn' : 'Vắng mặt';
-        const methodVN = rec.verifiedMethod === 'FACIAL_LIVENESS' ? 'Nhận dạng khuôn mặt FaceID' : 'Giảng viên duyệt tay';
+        const methodVN = rec.verifiedMethod === 'FACIAL_LIVENESS' ? 'Nhận dạng khuôn mặt FaceID' : 'Giảng viên điểm danh';
+        const totalP = totalPeriodsOfRecord(rec);
+        const absentP = rec.status === 'ABSENT' ? rec.absentPeriods ?? totalP : rec.absentPeriods || 0;
         return {
           stt: idx + 1,
           studentId: rec.studentId,
@@ -992,6 +1177,8 @@ export default function LecturerPortal({
           status: statusVN,
           lateMinutes: rec.status === 'LATE' ? (rec.lateMinutes || 0) : 0,
           isExcused: rec.status === 'ABSENT' ? (rec.isExcused ? 'Có phép' : 'Không phép') : '—',
+          absentPeriods: totalP > 0 ? `${absentP}/${totalP}` : absentP,
+          conclusion: describeRecord(rec).text,
         };
       }),
     });
@@ -1023,43 +1210,6 @@ export default function LecturerPortal({
         {activeSubTab === 'dashboard' && (
           <div className="space-y-6">
             
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center justify-between">
-                <div>
-                  <span className="text-slate-400 text-xs block font-semibold uppercase">Lớp giảng dạy</span>
-                  <span className="text-2xl font-black text-teal-700 font-mono mt-1 inline-block">{myClasses.length} lớp học</span>
-                  <p className="text-slate-500 text-[10px] mt-0.5">Sinh viên đang hoạt động kì học này</p>
-                </div>
-                <div className="p-3 bg-teal-50 rounded-xl text-teal-600">
-                  <CheckSquare className="h-6 w-6" />
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center justify-between">
-                <div>
-                  <span className="text-slate-400 text-xs block font-semibold uppercase">Tổng lượt điểm danh</span>
-                  <span className="text-2xl font-black text-blue-700 font-mono mt-1 inline-block">{myAttendanceRecords.length} lượt</span>
-                  <p className="text-slate-400 text-[10px] mt-0.5">Bao gồm xác thực camera &amp; phê duyệt tay</p>
-                </div>
-                <div className="p-3 bg-blue-50 rounded-xl text-blue-600">
-                  <Users className="h-6 w-6" />
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center justify-between col-span-1 md:col-span-1">
-                <div>
-                  <span className="text-slate-400 text-xs block font-semibold uppercase">Chế độ ghi nhận</span>
-                  <span className="text-sm font-bold text-emerald-700 font-sans mt-2 inline-block flex items-center gap-1.5">
-                    Đồng bộ trực tiếp GPS &amp; FaceID
-                  </span>
-                  <p className="text-slate-400 text-[10px] mt-0.5">Phạm vi định vị trường học &le; 500 mét</p>
-                </div>
-                <div className="p-3 bg-emerald-50 rounded-xl text-emerald-600">
-                  <MapPin className="h-6 w-6" />
-                </div>
-              </div>
-            </div>
-
             {/* Main Action area */}
             {/* Main Action area in single column full-width for neatness */}
             <div className="w-full space-y-6">
@@ -1095,7 +1245,10 @@ export default function LecturerPortal({
                     </div>
                     <div>
                       <span className="text-slate-400 block font-semibold text-[10px] uppercase">Thời gian dạy:</span>
-                      <strong className="text-slate-800">{activeClassDetails.scheduleString}</strong>
+                      {/* Mỗi lịch học trong tuần một dòng, xếp theo thứ rồi theo tiết */}
+                      {splitScheduleString(activeClassDetails.scheduleString).map((part, idx) => (
+                        <strong key={idx} className="text-slate-800 block leading-snug">{part}</strong>
+                      ))}
                     </div>
                     <div>
                       <span className="text-slate-400 block font-semibold text-[10px] uppercase">Hình thức học:</span>
@@ -1127,7 +1280,7 @@ export default function LecturerPortal({
                         Bảng Tổng Hợp Kiểm Diện Lớp Học (Gộp Đầu giờ &amp; Cuối giờ)
                       </h4>
                       <p className="text-xs text-slate-500 mt-1">
-                        Cập nhật đầu giờ chỉ cập nhật cột <strong>Đầu giờ</strong>; giảng viên tự tích chọn sinh viên ở cột <strong>Cuối giờ</strong> khi tan học. Khi hết giờ học, hệ thống tự động chốt số liệu nếu chưa bấm chốt.
+                        Cập nhật đầu giờ chỉ thay đổi cột <strong>Đầu giờ</strong>. Ở cột <strong>Cuối giờ</strong>, giảng viên nhập số tiết vắng (để trống hoặc 0 là có mặt đủ). Khi hết giờ học, hệ thống tự động chốt số liệu nếu chưa bấm chốt.
                       </p>
                     </div>
                     
@@ -1139,57 +1292,48 @@ export default function LecturerPortal({
                           const classStudents = students.filter(s => (s.enrolledClassIds || []).includes(activeClassDetails.id));
                           const todayStr = new Date().toISOString().split('T')[0];
                           const nowIso = new Date().toISOString();
-                          const nextEndChecked: Record<string, boolean> = { ...endClassChecked };
                           let markedCount = 0;
 
                           classStudents.forEach(stu => {
                             if (stu.isLocked) return;
-                            const todayLogs = attendanceRecords.filter(
-                              r => r.studentId === stu.id && r.classSectionId === activeClassDetails.id
-                            );
-                            const todayRec = todayLogs.find(
+                            const todayRec = attendanceRecords.find(
                               r =>
-                                r.sessionDate === todayStr ||
-                                new Date(r.timestamp).toISOString().split('T')[0] === todayStr
+                                r.studentId === stu.id &&
+                                r.classSectionId === activeClassDetails.id &&
+                                (r.sessionDate === todayStr || new Date(r.timestamp).toISOString().split('T')[0] === todayStr)
                             );
+                            // Giữ nguyên sinh viên đã có kết quả đầu giờ (có mặt / đến muộn / vắng do giảng viên đánh dấu)
+                            if (getCheckInStatus(todayRec) !== null) return;
                             onAddManualAttendance({
+                              ...(todayRec || {}),
+                              id: todayRec?.id || `ATT_ALL_${Date.now().toString().slice(-4)}_${stu.id}`,
                               studentId: stu.id,
                               classSectionId: activeClassDetails.id,
                               timestamp: nowIso,
-                              ...(todayRec && getCheckInStatus(todayRec) && getCheckInStatus(todayRec) !== 'ABSENT'
-                                ? {
-                                    // Giữ nguyên kết quả đầu giờ đã có (có mặt / đến muộn, ảnh khuôn mặt)
-                                    ...todayRec,
-                                    checkInStatus: getCheckInStatus(todayRec)!,
-                                  }
-                                : {
-                                    status: 'PRESENT' as const,
-                                    checkInStatus: 'PRESENT' as const,
-                                    isExcused: undefined,
-                                    lateMinutes: undefined,
-                                    verifiedMethod: 'MANUAL_LECTURER' as const,
-                                    latitude: 0,
-                                    longitude: 0,
-                                    distanceMetres: 1,
-                                    photoCaptured: '',
-                                  }),
-                              id: todayRec?.id || `ATT_ALL_${Date.now().toString().slice(-4)}_${stu.id}`,
-                              checkOutStatus: 'PRESENT',
+                              status: 'PRESENT',
+                              checkInStatus: 'PRESENT',
+                              isExcused: undefined,
+                              lateMinutes: undefined,
+                              verifiedMethod: 'MANUAL_LECTURER',
+                              latitude: 0,
+                              longitude: 0,
+                              distanceMetres: 1,
+                              photoCaptured: '',
                               sessionDate: todayStr,
                               finalized: false,
                             });
-                            nextEndChecked[stu.id] = true;
                             markedCount += 1;
                           });
 
-                          setEndClassChecked(nextEndChecked);
                           setEndClassSavingMsg(
-                            `Đã điểm danh có mặt tất cả (${markedCount} sinh viên) trong lớp!`
+                            markedCount > 0
+                              ? `Đã ghi nhận có mặt đầu giờ cho ${markedCount} sinh viên chưa điểm danh.`
+                              : 'Tất cả sinh viên đều đã có kết quả điểm danh đầu giờ.'
                           );
                           setTimeout(() => setEndClassSavingMsg(''), 3500);
                         }}
                         className="px-4 py-2.5 bg-emerald-50 hover:bg-emerald-600 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-emerald-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border border-emerald-200"
-                        title="Điểm danh có mặt toàn bộ sinh viên trong lớp"
+                        title="Ghi nhận có mặt đầu giờ cho các sinh viên chưa điểm danh (không đổi sinh viên đã có kết quả)"
                       >
                         <CheckCircle className="h-3.5 w-3.5" />
                         Điểm danh tất cả
@@ -1260,43 +1404,36 @@ export default function LecturerPortal({
                   ) : (
                     <>
                       {isTodaySessionFinalized && (
-                        <div className="bg-slate-100 border border-slate-300 rounded-xl p-3.5 text-xs text-slate-600 font-semibold flex items-start gap-2">
-                          <Lock className="h-4 w-4 shrink-0 mt-0.5 text-slate-500" />
-                          <div>
-                            Buổi học hôm nay <strong>{todayStrGlobal.split('-').reverse().join('/')}</strong> đã chốt số liệu — bảng tổng hợp đã khóa vĩnh viễn và không thể chỉnh sửa.
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 text-center space-y-2">
+                          <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-teal-100 text-teal-700 mx-auto">
+                            <Lock className="h-5 w-5" />
                           </div>
+                          <p className="text-sm font-bold text-slate-800">
+                            Buổi học hôm nay ({todayStrGlobal.split('-').reverse().join('/')}) đã chốt số liệu điểm danh.
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            {nextSessionOfActiveClass ? (
+                              <>
+                                Buổi học tiếp theo diễn ra vào{' '}
+                                <strong className="text-teal-800">
+                                  {new Date(`${nextSessionOfActiveClass.date}T12:00:00`).toLocaleDateString('vi-VN', {
+                                    weekday: 'long',
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    year: 'numeric',
+                                  })}
+                                </strong>
+                                {nextSessionOfActiveClass.timeSlot ? ` (${nextSessionOfActiveClass.timeSlot})` : ''}.
+                              </>
+                            ) : (
+                              'Đây là buổi học cuối cùng của học phần.'
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-400">Kết quả chi tiết xem tại mục “Nhật ký điểm danh chi tiết”.</p>
                         </div>
                       )}
 
-                      {zoomPhoto && (
-                        <div
-                          className="fixed inset-0 z-[80] bg-slate-950/75 flex items-center justify-center p-4"
-                          onClick={() => setZoomPhoto(null)}
-                        >
-                          <div
-                            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden"
-                            onClick={e => e.stopPropagation()}
-                          >
-                            <div className="px-5 py-3 border-b border-slate-100">
-                              <p className="text-sm font-extrabold text-slate-900">Ảnh điểm danh đầu giờ</p>
-                              <p className="text-xs text-slate-500">
-                                {zoomPhoto.name} ({zoomPhoto.id}) — lúc{' '}
-                                {new Date(zoomPhoto.time).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                              </p>
-                            </div>
-                            <img src={zoomPhoto.url} alt={`Ảnh điểm danh ${zoomPhoto.name}`} className="w-full max-h-[65vh] object-contain bg-slate-900" />
-                            <div className="p-3 flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => setZoomPhoto(null)}
-                                className="px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold cursor-pointer"
-                              >
-                                Đóng
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
+                      {zoomPhotoModal}
 
                       {endClassSavingMsg && (
                         <div className="bg-teal-50 border border-teal-200 rounded-xl p-3 text-xs text-teal-900 font-semibold flex items-center gap-2">
@@ -1305,6 +1442,8 @@ export default function LecturerPortal({
                         </div>
                       )}
 
+                      {!isTodaySessionFinalized && (
+                      <>
                       {(() => {
                         const todayKey = new Date().toISOString().split('T')[0];
                         const notCheckedInCount = students.filter(
@@ -1354,8 +1493,8 @@ export default function LecturerPortal({
                               <th className="px-4 py-3.5 min-w-[140px] text-center">Khoa</th>
                               <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Lớp gốc</th>
                               <th className="px-4 py-3.5 w-40 text-center whitespace-nowrap">Đầu giờ</th>
-                              <th className="px-4 py-3.5 w-28 text-center whitespace-nowrap">Cuối giờ</th>
-                              <th className="px-4 py-3.5 w-44 text-center whitespace-nowrap">Kết luận tự động</th>
+                              <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Cuối giờ (số tiết vắng)</th>
+                              <th className="px-4 py-3.5 min-w-[190px] text-center whitespace-nowrap">Kết luận tự động</th>
                               <th className="px-4 py-3.5 w-44 text-center whitespace-nowrap">Cập nhật nhanh đầu giờ</th>
                             </tr>
                           </thead>
@@ -1399,7 +1538,6 @@ export default function LecturerPortal({
 
                                 const checkIn = getCheckInStatus(todayRec);
                                 const headStatus: 'PRESENT' | 'LATE' | 'ABSENT' = checkIn ?? 'ABSENT';
-                                const isEndChecked = Boolean(endClassChecked[stu.id]);
                                 const isRowLocked = Boolean(stu.isLocked) || isTodaySessionFinalized;
                                 const isAbsentExcused = Boolean(todayRec && checkIn === 'ABSENT' && todayRec.isExcused);
                                 const liveLateMins = todaySessionOfActiveClass
@@ -1407,21 +1545,39 @@ export default function LecturerPortal({
                                   : null;
                                 const displayLateMins = liveLateMins !== null && liveLateMins > 0 ? liveLateMins : 1;
 
-                                const result = isTodaySessionFinalized && todayRec
-                                  ? { status: todayRec.status as 'PRESENT' | 'LATE' | 'ABSENT', isExcused: Boolean(todayRec.isExcused) }
-                                  : resolveAttendanceConclusion(checkIn, isAbsentExcused, isEndChecked);
-                                let conclusionText = 'Vắng mặt (Không phép)';
-                                let conclusionColor = 'bg-red-50 text-red-700 border-red-200';
-                                if (result.status === 'PRESENT') {
-                                  conclusionText = 'Có mặt';
-                                  conclusionColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                                } else if (result.status === 'LATE') {
-                                  conclusionText = `Đến muộn (${todayRec?.lateMinutes ?? 0} phút)`;
-                                  conclusionColor = 'bg-amber-50 text-amber-700 border-amber-200';
-                                } else if (result.isExcused) {
-                                  conclusionText = 'Vắng mặt (Có phép)';
-                                  conclusionColor = 'bg-slate-100 text-slate-700 border-slate-300';
-                                }
+                                // Đầu giờ vắng (có phép / không phép) hoặc chưa điểm danh -> vắng cả buổi, không nhập số tiết vắng
+                                const absentWholeSession = checkIn === null || checkIn === 'ABSENT';
+                                const typedAbsent = absentInput[stu.id] ?? (todayRec?.absentPeriods ? String(todayRec.absentPeriods) : '');
+                                const parsedAbsent = parseAbsentPeriodsInput(typedAbsent, todayTotalPeriods);
+                                const result = resolveAttendanceConclusion(
+                                  checkIn,
+                                  isAbsentExcused,
+                                  parsedAbsent.ok ? parsedAbsent.value : todayRec?.absentPeriods ?? 0,
+                                  todayTotalPeriods
+                                );
+                                const conclusion = describeAttendance(
+                                  {
+                                    status: result.status,
+                                    isExcused: result.isExcused,
+                                    lateMinutes: todayRec?.lateMinutes,
+                                    absentPeriods: result.absentPeriods,
+                                    totalPeriods: todayTotalPeriods,
+                                    excuseReason: undefined,
+                                  },
+                                  todayTotalPeriods
+                                );
+                                const saveAbsentPeriods = (raw: string) => {
+                                  const parsed = parseAbsentPeriodsInput(raw, todayTotalPeriods);
+                                  if (!parsed.ok || absentWholeSession) return;
+                                  if ((todayRec?.absentPeriods ?? 0) === parsed.value) return;
+                                  if (!todayRec) return;
+                                  onAddManualAttendance({ ...todayRec, absentPeriods: parsed.value, totalPeriods: todayTotalPeriods, finalized: false });
+                                };
+                                const saveReason = (raw: string) => {
+                                  const clean = raw.trim();
+                                  if (!todayRec || (todayRec.excuseReason || '') === clean) return;
+                                  onAddManualAttendance({ ...todayRec, excuseReason: clean, finalized: false });
+                                };
                                 const facePhoto =
                                   todayRec && todayRec.verifiedMethod === 'FACIAL_LIVENESS' && checkIn && checkIn !== 'ABSENT'
                                     ? todayRec.photoCaptured
@@ -1475,49 +1631,63 @@ export default function LecturerPortal({
                                       )}
                                     </td>
                                     <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
-                                      <label className={`flex items-center justify-center gap-1 ${isRowLocked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                                        <input
-                                          type="checkbox"
-                                          checked={isEndChecked}
-                                          disabled={isRowLocked}
-                                          onChange={(e) => {
-                                            const checked = e.target.checked;
-                                            setEndClassChecked(prev => ({
-                                              ...prev,
-                                              [stu.id]: checked
-                                            }));
-                                            // Lưu ngay dấu tích cuối giờ lên máy chủ (để hệ thống tự chốt đúng nếu giảng viên rời trang)
-                                            onAddManualAttendance(
-                                              todayRec
-                                                ? { ...todayRec, checkOutStatus: checked ? 'PRESENT' : 'ABSENT', finalized: false }
-                                                : {
-                                                    id: `ATT_END_${Date.now().toString().slice(-4)}_${stu.id}`,
-                                                    studentId: stu.id,
-                                                    classSectionId: activeClassDetails.id,
-                                                    timestamp: new Date().toISOString(),
-                                                    status: 'ABSENT',
-                                                    isExcused: false,
-                                                    // chưa có điểm danh đầu giờ -> không đặt checkInStatus
-                                                    checkOutStatus: checked ? 'PRESENT' : 'ABSENT',
-                                                    verifiedMethod: 'MANUAL_LECTURER',
-                                                    latitude: 0,
-                                                    longitude: 0,
-                                                    distanceMetres: 0,
-                                                    photoCaptured: '',
-                                                    sessionDate: todayStr,
-                                                    finalized: false,
-                                                  }
-                                            );
-                                          }}
-                                          className="h-4 w-4 text-teal-600 border-slate-300 rounded focus:ring-teal-500 cursor-pointer disabled:cursor-not-allowed"
-                                        />
-                                        <span className="text-[10px] text-slate-500 font-medium">Có mặt</span>
-                                      </label>
+                                      {absentWholeSession ? (
+                                        <span className="text-[10px] text-slate-400 font-semibold" title="Đầu giờ vắng / chưa điểm danh nên tính vắng cả buổi">
+                                          Vắng cả buổi
+                                        </span>
+                                      ) : (
+                                        <div className="flex flex-col items-center gap-1">
+                                          <div className="flex items-center gap-1">
+                                            <input
+                                              type="text"
+                                              inputMode="numeric"
+                                              value={typedAbsent}
+                                              disabled={isRowLocked}
+                                              placeholder="0"
+                                              onChange={(e) => {
+                                                const raw = e.target.value.trim();
+                                                const parsed = parseAbsentPeriodsInput(raw, todayTotalPeriods);
+                                                if (!parsed.ok) {
+                                                  // Không nhận ký tự sai / số vượt quá tổng số tiết
+                                                  setAbsentInputError(prev => ({ ...prev, [stu.id]: (parsed as { error: string }).error }));
+                                                  return;
+                                                }
+                                                setAbsentInputError(prev => ({ ...prev, [stu.id]: '' }));
+                                                setAbsentInput(prev => ({ ...prev, [stu.id]: raw }));
+                                              }}
+                                              onBlur={(e) => saveAbsentPeriods(e.target.value)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                              }}
+                                              className="w-12 text-center border border-slate-300 rounded-lg px-1.5 py-1 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                                              title={`Số tiết vắng (0 – ${todayTotalPeriods}); để trống hoặc 0 là có mặt đủ`}
+                                            />
+                                            <span className="text-[10px] text-slate-500 font-medium">/ {todayTotalPeriods} tiết vắng</span>
+                                          </div>
+                                          {absentInputError[stu.id] && (
+                                            <span className="text-[9.5px] text-red-600 font-semibold">{absentInputError[stu.id]}</span>
+                                          )}
+                                        </div>
+                                      )}
                                     </td>
-                                    <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
-                                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold border inline-block ${conclusionColor}`}>
-                                        {conclusionText}
+                                    <td className="px-4 py-3.5 align-middle text-center">
+                                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold border inline-block whitespace-nowrap ${CONCLUSION_TONE_CLASS[conclusion.tone]}`}>
+                                        {conclusion.text}
                                       </span>
+                                      {result.isExcused && todayRec && (
+                                        <input
+                                          type="text"
+                                          value={reasonInput[stu.id] ?? todayRec.excuseReason ?? ''}
+                                          disabled={isRowLocked}
+                                          placeholder="Nhập lý do vắng có phép..."
+                                          onChange={(e) => setReasonInput(prev => ({ ...prev, [stu.id]: e.target.value }))}
+                                          onBlur={(e) => saveReason(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                                          }}
+                                          className="mt-1.5 w-full max-w-[200px] mx-auto block border border-sky-200 bg-sky-50/40 rounded-lg px-2 py-1 text-[11px] focus:outline-none focus:ring-2 focus:ring-sky-400 disabled:cursor-not-allowed"
+                                        />
+                                      )}
                                     </td>
                                     <td className="px-4 py-3.5 align-middle text-center">
                                       {stu.isLocked ? (
@@ -1650,6 +1820,8 @@ export default function LecturerPortal({
                           </tbody>
                         </table>
                       </div>
+                      </>
+                      )}
                     </>
                   )}
                 </div>
@@ -1659,30 +1831,53 @@ export default function LecturerPortal({
           </div>
         )}
 
-        {/* TAB 2: DETAILED HISTORY LOGS & SEARCH STATS LIMITS */}
+        {/* TAB 2: NHẬT KÝ ĐIỂM DANH CHI TIẾT (chỉ xem các buổi đã chốt) */}
         {activeSubTab === 'history' && (
           <div className="space-y-6">
-            
-            {/* Expanded search and filter blocks */}
+            {zoomPhotoModal}
+
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+              <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 border-b border-slate-100 pb-3">
                 <div>
-                  <h3 className="font-bold text-slate-900 text-base">Công cụ Bộ lọc nâng rộng &amp; Truy vấn tìm kiếm sinh viên</h3>
-                  <p className="text-slate-500 text-xs">Hỗ trợ tìm kiếm theo Mã sinh viên để xem báo cáo thống kê gọn tỉ lệ chuyên cần.</p>
+                  <h3 className="font-bold text-slate-900 text-base">Bộ lọc nhật ký điểm danh</h3>
+                  <p className="text-slate-500 text-xs">Chỉ gồm các buổi học đã chốt số liệu (nhật ký đã khóa, chỉ xem).</p>
                 </div>
-                
-                <button
-                  onClick={handleExportExcel}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow active:scale-95 cursor-pointer"
-                  title="Xuất cơ sở dữ liệu điểm danh ra tập tin Excel (.xlsx)"
-                >
-                  <Download className="h-4 w-4" />
-                  Xuất file Excel
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={resetHistoryFilters}
+                    className="px-3 py-2 border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Đặt lại bộ lọc
+                  </button>
+                  <button
+                    onClick={handleExportExcel}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow active:scale-95 cursor-pointer"
+                    title="Xuất nhật ký điểm danh theo bộ lọc ra tập tin Excel (.xlsx)"
+                  >
+                    <Download className="h-4 w-4" />
+                    Xuất file Excel
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs font-sans">
-                {/* Subject filter */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-sans">
+                {/* 1. Tìm sinh viên */}
+                <div className="space-y-1 lg:col-span-2">
+                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Tìm sinh viên:</label>
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Nhập mã sinh viên hoặc họ tên..."
+                      value={searchStudentTerm}
+                      onChange={(e) => setSearchStudentTerm(e.target.value)}
+                      className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-500"
+                    />
+                  </div>
+                </div>
+
+                {/* 2. Học phần */}
                 <div className="space-y-1">
                   <label className="text-slate-500 font-bold block uppercase text-[10px]">Học phần:</label>
                   <select
@@ -1690,33 +1885,31 @@ export default function LecturerPortal({
                     onChange={(e) => {
                       setFilterSubjectId(e.target.value);
                       setFilterClassId('');
+                      setFilterWeek('');
                     }}
                     className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-700"
                   >
                     <option value="">-- Tất cả học phần --</option>
-                    {(() => {
-                      const courseIds = Array.from(new Set(myClasses.map(c => c.courseId)));
-                      return courseIds.map(cId => {
-                        const courseObj = courses.find(co => co.id === cId);
-                        const courseName =
-                          courseObj?.name ||
-                          classes.find(c => c.courseId === cId)?.name?.split(' - ')[1] ||
-                          cId;
-                        return <option key={cId} value={cId}>{courseName} ({cId})</option>;
-                      });
-                    })()}
+                    {Array.from(new Set(myClasses.map(c => c.courseId))).map(cId => {
+                      const courseObj = courses.find(co => co.id === cId);
+                      const courseName = courseObj?.name || classes.find(c => c.courseId === cId)?.name?.split(' - ')[1] || cId;
+                      return <option key={cId} value={cId}>{courseName} ({cId})</option>;
+                    })}
                   </select>
                 </div>
 
-                {/* Class section filter */}
+                {/* 3. Lớp học phần */}
                 <div className="space-y-1">
                   <label className="text-slate-500 font-bold block uppercase text-[10px]">Lớp học phần:</label>
                   <select
                     value={filterClassId}
-                    onChange={(e) => setFilterClassId(e.target.value)}
+                    onChange={(e) => {
+                      setFilterClassId(e.target.value);
+                      setFilterWeek('');
+                    }}
                     className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-700"
                   >
-                    <option value="">-- Tất cả các Lớp học phần --</option>
+                    <option value="">-- Tất cả lớp học phần --</option>
                     {myClasses
                       .filter(cl => !filterSubjectId || cl.courseId === filterSubjectId)
                       .map(cl => (
@@ -1725,224 +1918,285 @@ export default function LecturerPortal({
                   </select>
                 </div>
 
-                {/* Search student code */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Tra mã Sinh viên / Tên / Từ khóa:</label>
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                {/* 4. Tuần học */}
+                <div className="space-y-1">
+                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Tuần học:</label>
+                  <select
+                    value={filterWeek}
+                    onChange={(e) => setFilterWeek(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-700"
+                  >
+                    <option value="">-- Tất cả các tuần --</option>
+                    {historyWeeks.map(w => (
+                      <option key={w.key} value={w.key}>{w.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 5. Khoảng thời gian */}
+                <div className="space-y-1">
+                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Khoảng thời gian:</label>
+                  <div className="flex items-center gap-1.5">
                     <input
-                      type="text"
-                      placeholder="Nhập mã sinh viên (VD: 202600000001), tên hoặc từ khóa..."
-                      value={searchStudentTerm}
-                      onChange={(e) => setSearchStudentTerm(e.target.value)}
-                      className="w-full pl-9 pr-4 py-2.5 border border-slate-200 rounded-xl focus:outline-none focus:ring-1 focus:ring-teal-500"
+                      type="date"
+                      value={filterFromDate}
+                      max={filterToDate || undefined}
+                      onChange={(e) => setFilterFromDate(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 px-2 py-2 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-700"
+                      title="Từ ngày"
+                    />
+                    <span className="text-slate-400 shrink-0">→</span>
+                    <input
+                      type="date"
+                      value={filterToDate}
+                      min={filterFromDate || undefined}
+                      onChange={(e) => setFilterToDate(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 px-2 py-2 rounded-xl font-medium focus:outline-none focus:ring-1 focus:ring-teal-500 text-slate-700"
+                      title="Đến ngày"
                     />
                   </div>
+                </div>
+
+                {/* 6. Trạng thái điểm danh */}
+                <div className="space-y-1">
+                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Trạng thái điểm danh:</label>
+                  <DepartmentMajorMegaMenu
+                    departments={[
+                      { id: 'ST_PRESENT', code: '1', name: 'Có mặt', majors: [] },
+                      { id: 'ST_LATE', code: '2', name: 'Đi muộn', majors: [] },
+                      { id: 'ST_ABSENT', code: '3', name: 'Vắng mặt', majors: ['Có phép', 'Không phép'] },
+                    ] as Department[]}
+                    keepOrder
+                    selectedDept={filterStatus}
+                    selectedMajor={filterAbsenceType}
+                    allValue=""
+                    onChange={(st, sub) => {
+                      setFilterStatus(st);
+                      setFilterAbsenceType(sub);
+                    }}
+                    placeholder="-- Tất cả trạng thái --"
+                    allParentLabel="Tất cả trạng thái"
+                    selectedParentLabel={(p) => (p === 'Vắng mặt' ? 'Vắng mặt (tất cả)' : p)}
+                    allChildrenLabel={() => 'Tất cả vắng mặt'}
+                    clearTitle="Xóa lọc trạng thái"
+                    emptyText="Không có trạng thái."
+                  />
+                </div>
+
+                {/* 7. Chế độ xem */}
+                <div className="space-y-1">
+                  <label className="text-slate-500 font-bold block uppercase text-[10px]">Chế độ xem:</label>
+                  <select
+                    value={historyViewMode}
+                    onChange={(e) => setHistoryViewMode(e.target.value as 'DETAIL' | 'SUMMARY')}
+                    className="w-full bg-teal-50 border border-teal-200 p-2.5 rounded-xl font-bold focus:outline-none focus:ring-1 focus:ring-teal-500 text-teal-800"
+                  >
+                    <option value="DETAIL">Chi tiết điểm danh</option>
+                    <option value="SUMMARY">Tổng hợp chuyên cần</option>
+                  </select>
                 </div>
               </div>
             </div>
 
-            {/* IF EXACT SEARCH FOR STUDENT ID WAS DONE, SHOW THE GỌN STAT PANEL */}
-            {(() => {
-              const cleanedTerm = searchStudentTerm.trim().toLowerCase();
-              // Check if we matched exactly one student by ID or if term is quite specific
-              if (cleanedTerm.length >= 3) {
-                const targetStu = students.find(s => s.id.toLowerCase() === cleanedTerm || s.name.toLowerCase() === cleanedTerm);
-                if (targetStu) {
-                  // Ap dung dung bo loc mon/lop da chon o tren - tranh tinh gop
-                  // diem chuyen can cua nhieu lop khac nhau (vi du giang vien
-                  // day sinh vien nay ca 2 mon, lich hoc khac nhau nen so buoi
-                  // di muon/vang cua moi mon la doc lap, khong duoc cong chung).
-                  const studentRecords = myAttendanceRecords.filter(r => {
-                    if (r.studentId !== targetStu.id) return false;
-                    const cls = classes.find(c => c.id === r.classSectionId);
-                    const matchSubject = !filterSubjectId || (cls && cls.courseId === filterSubjectId);
-                    const matchClass = !filterClassId || r.classSectionId === filterClassId;
-                    return matchSubject && matchClass;
-                  });
-                  const hasSpecificClassFilter = !!filterClassId || !!filterSubjectId;
-                  const presentCount = studentRecords.filter(r => r.status === 'PRESENT').length;
-                  const lateCount = studentRecords.filter(r => r.status === 'LATE').length;
-                  const excusedAbsentCount = studentRecords.filter(r => r.status === 'ABSENT' && r.isExcused).length;
-                  const unexcusedAbsentCount = studentRecords.filter(r => r.status === 'ABSENT' && !r.isExcused).length;
-
-                  let lateDeductions = 0;
-                  studentRecords.forEach(r => {
-                    if (r.status === 'LATE') {
-                      lateDeductions += calculateLateDeduction(r.lateMinutes || 0);
-                    }
-                  });
-
-                  const score = calculateAttendanceScore(studentRecords);
-
-                  return (
-                    <motion.div 
-                      initial={{ opacity: 0, y: -10 }} 
-                      animate={{ opacity: 1, y: 0 }}
-                      className="bg-teal-900 text-white p-5 rounded-2xl shadow-md border border-teal-800 grid grid-cols-1 md:grid-cols-4 gap-6 items-center"
-                    >
-                      <div className="border-r border-teal-700/60 pr-4">
-                        <span className="text-teal-300 text-[10px] font-bold uppercase tracking-wider block">Tổng hợp Chuyên cần Sinh Viên</span>
-                        <h4 className="text-lg font-extrabold mt-1">{targetStu.name}</h4>
-                        <p className="text-xs text-teal-200 mt-0.5 font-mono">MSV: {targetStu.id} | Lớp: {targetStu.classId}</p>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4 col-span-2">
-                        <div className="bg-white/10 p-3 rounded-xl">
-                          <span className="text-[10px] text-teal-200 block font-semibold">CÓ MẶT - MUỘN</span>
-                          <span className="text-base font-black font-mono block mt-1">{presentCount} buổi / {lateCount} muộn</span>
-                        </div>
-                        <div className="bg-white/10 p-3 rounded-xl">
-                          <span className="text-[10px] text-teal-200 block font-semibold">VẮNG CÓ PHÉP - KHÔNG</span>
-                          <span className="text-base font-black font-mono block mt-1">{excusedAbsentCount} phép / {unexcusedAbsentCount} vắng</span>
-                        </div>
-                      </div>
-
-                      <div className="bg-emerald-950 border border-emerald-800 text-center p-4 rounded-xl">
-                        <span className="text-[9px] text-emerald-300 block font-bold uppercase tracking-wider">ĐIỂM CHUYÊN CẦN QUY ĐỔI</span>
-                        {hasSpecificClassFilter ? (
-                          <>
-                            <span className="text-2xl font-black font-mono text-emerald-400 mt-1 inline-block">{score} / 10đ</span>
-                            <span className="text-[10px] text-amber-200 block mt-0.5">Tỷ lệ: {studentRecords.length > 0 ? Math.round(((presentCount+lateCount)/studentRecords.length)*100) : 100}%</span>
-                          </>
-                        ) : (
-                          <span className="text-[10px] text-amber-200 font-semibold block mt-2 leading-snug">
-                            Vui lòng chọn Môn học hoặc Lớp cụ thể ở trên để xem điểm chuyên cần đúng (mỗi môn tính riêng)
-                          </span>
-                        )}
-                      </div>
-                    </motion.div>
-                  );
-                }
-              }
-              return null;
-            })()}
-
-            {/* List log container table */}
-            <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-              <div className="overflow-x-auto">
-                <table className="w-full text-center text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
-                      <th className="px-4 py-3.5 min-w-[170px] text-center">Sinh viên</th>
-                      <th className="px-4 py-3.5 min-w-[200px] text-center">Học phần / Thời gian dạy</th>
-                      <th className="px-4 py-3.5 min-w-[200px] text-center">Điểm danh đầu giờ / Phương thức xác minh</th>
-                      <th className="px-4 py-3.5 w-36 text-center whitespace-nowrap">Điểm danh cuối giờ</th>
-                      <th className="px-4 py-3.5 w-44 text-center whitespace-nowrap">Kết luận trạng thái</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(() => {
-                      const filteredLogs = myAttendanceRecords
-                        .filter(rec => {
-                          const cls = classes.find(c => c.id === rec.classSectionId);
+            {historyViewMode === 'DETAIL' ? (
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+                <div className="px-4 py-3 border-b border-slate-100 text-xs text-slate-500">
+                  Tìm thấy <strong className="text-slate-900">{filteredHistoryLogs.length}</strong> lượt điểm danh đã chốt.
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-center text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
+                        <th className="px-4 py-3.5 min-w-[170px] text-center">Sinh viên</th>
+                        <th className="px-4 py-3.5 min-w-[190px] text-center">Học phần / Thời gian điểm danh</th>
+                        <th className="px-4 py-3.5 min-w-[190px] text-center">Điểm danh đầu giờ / Phương thức xác minh</th>
+                        <th className="px-4 py-3.5 w-36 text-center whitespace-nowrap">Điểm danh cuối giờ</th>
+                        <th className="px-4 py-3.5 min-w-[200px] text-center">Kết luận trạng thái</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredHistoryLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="p-12 text-center text-slate-400 italic">
+                            Không có nhật ký điểm danh nào phù hợp với bộ lọc.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredHistoryLogs.map((rec) => {
                           const studentObj = getStudentInfo(rec.studentId);
-                          const q = searchStudentTerm.trim().toLowerCase();
+                          const clsObj = classes.find(c => c.id === rec.classSectionId);
+                          const headRecStatus = rec.checkInStatus || rec.status;
+                          const totalP = totalPeriodsOfRecord(rec);
+                          const conclusion = describeRecord(rec);
+                          const photo =
+                            rec.verifiedMethod === 'FACIAL_LIVENESS' && headRecStatus !== 'ABSENT' ? rec.photoCaptured : '';
+                          const sess = clsObj?.lessonSessions?.find(x => x.date === recordDateKey(rec));
+                          const absentP = rec.absentPeriods || 0;
 
-                          const matchSubject = !filterSubjectId || (cls && cls.courseId === filterSubjectId);
-                          const matchClass = !filterClassId || rec.classSectionId === filterClassId;
-                          const matchSearch =
-                            !q ||
-                            (studentObj &&
-                              (studentObj.name.toLowerCase().includes(q) ||
-                                studentObj.id.toLowerCase().includes(q) ||
-                                (studentObj.classId || '').toLowerCase().includes(q))) ||
-                            (cls && (cls.name.toLowerCase().includes(q) || cls.id.toLowerCase().includes(q)));
-
-                          return matchSubject && matchClass && matchSearch;
-                        })
-                        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-                      if (filteredLogs.length === 0) {
-                        return (
-                          <tr>
-                            <td colSpan={5} className="p-12 text-center text-slate-400 italic">
-                              Chưa tìm thấy nhật ký điểm danh nào tương quan trong tệp dữ liệu.
-                            </td>
-                          </tr>
-                        );
-                      }
-
-                      return filteredLogs.map((rec) => {
-                        const studentObj = getStudentInfo(rec.studentId);
-                        const clsObj = classes.find(c => c.id === rec.classSectionId);
-                        const headRecStatus = rec.checkInStatus || rec.status;
-                        const hasCheckOutPresent = rec.checkOutStatus
-                          ? rec.checkOutStatus === 'PRESENT'
-                          : rec.status !== 'ABSENT';
-
-                        return (
-                          <tr key={rec.id} className="hover:bg-slate-50 text-slate-800">
-                            <td className="px-4 py-3.5 align-middle text-center">
-                              {studentObj ? (
-                                <div>
-                                  <div className="font-bold text-slate-900 text-sm">{studentObj.name}</div>
-                                  <div className="text-[10px] text-slate-400 font-mono">MSV: {studentObj.id} | Lớp: {studentObj.classId}</div>
-                                </div>
-                              ) : (
-                                <span className="text-slate-400">Không rõ</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 align-middle text-center leading-normal font-sans">
-                              <span className="font-mono bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-100 font-bold inline-block mx-auto mb-1 text-[10px]">
-                                {clsObj?.name || rec.classSectionId}
-                              </span>
-                              <div className="text-[10px] text-slate-500 font-medium font-mono">{formatDateTime(rec.timestamp)}</div>
-                            </td>
-                            <td className="px-4 py-3.5 align-middle text-center">
-                              <div className="font-bold mb-1">
-                                {headRecStatus === 'PRESENT' ? (
-                                  <span className="text-emerald-700">✓ Có mặt đúng giờ</span>
-                                ) : headRecStatus === 'LATE' ? (
-                                  <span className="text-amber-700">⏰ Đi muộn ({rec.lateMinutes ?? 0} phút)</span>
+                          return (
+                            <tr key={rec.id} className="hover:bg-slate-50 text-slate-800">
+                              <td className="px-4 py-3.5 align-middle text-center">
+                                {studentObj ? (
+                                  <div>
+                                    <div className="font-bold text-slate-900 text-sm">{studentObj.name}</div>
+                                    <div className="text-[10px] text-slate-400 font-mono">MSV: {studentObj.id} | Lớp: {studentObj.classId}</div>
+                                  </div>
                                 ) : (
-                                  <span className="text-red-700">✖ Vắng mặt {rec.isExcused ? '(Có phép)' : ''}</span>
+                                  <span className="text-slate-400">Không rõ ({rec.studentId})</span>
                                 )}
-                              </div>
-                              {rec.verifiedMethod === 'FACIAL_LIVENESS' ? (
-                                <span className="text-[10px] text-blue-600 inline-flex items-center justify-center gap-1">
-                                  <span className="h-1 w-1 rounded-full bg-blue-500 animate-pulse"></span>
-                                  FaceID 3D Liveness
+                              </td>
+                              <td className="px-4 py-3.5 align-middle text-center leading-normal font-sans">
+                                <span className="font-mono bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-100 font-bold inline-block mx-auto mb-1 text-[10px]">
+                                  {clsObj?.name || rec.classSectionId}
                                 </span>
-                              ) : (
-                                <span className="text-[10px] text-amber-600 inline-flex items-center justify-center gap-1">
-                                  <span className="h-1 w-1 rounded-full bg-amber-550"></span>
-                                  Chấm công giảng viên
+                                <div className="text-[10px] text-slate-600 font-semibold">
+                                  {formatDateVN(recordDateKey(rec))}
+                                  {sess?.timeSlot ? ` · ${sess.timeSlot}` : ''}
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-mono">
+                                  Ghi nhận lúc {new Date(rec.timestamp).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3.5 align-middle text-center">
+                                {photo && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomPhoto({ url: photo, name: studentObj?.name || rec.studentId, id: rec.studentId, time: rec.timestamp })}
+                                    className="block mx-auto mb-1.5 rounded-lg overflow-hidden border-2 border-emerald-300 hover:border-teal-600 transition cursor-zoom-in"
+                                    title="Ấn để phóng to ảnh điểm danh"
+                                  >
+                                    <img src={photo} alt={`Ảnh điểm danh ${studentObj?.name || ''}`} className="h-12 w-12 object-cover" />
+                                  </button>
+                                )}
+                                <div className="font-bold mb-1">
+                                  {headRecStatus === 'PRESENT' ? (
+                                    <span className="text-emerald-700">✓ Có mặt đúng giờ</span>
+                                  ) : headRecStatus === 'LATE' ? (
+                                    <span className="text-amber-700">⏰ Đi muộn ({rec.lateMinutes ?? 0} phút)</span>
+                                  ) : (
+                                    <span className="text-red-700">✖ Vắng mặt {rec.isExcused ? '(Có phép)' : '(Không phép)'}</span>
+                                  )}
+                                </div>
+                                {rec.verifiedMethod === 'FACIAL_LIVENESS' ? (
+                                  <span className="text-[10px] text-blue-600 inline-flex items-center justify-center gap-1">
+                                    <span className="h-1 w-1 rounded-full bg-blue-500"></span>
+                                    Nhận diện khuôn mặt
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-amber-600 inline-flex items-center justify-center gap-1">
+                                    <span className="h-1 w-1 rounded-full bg-amber-500"></span>
+                                    Giảng viên điểm danh
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3.5 align-middle text-center font-bold whitespace-nowrap">
+                                {rec.status === 'ABSENT' && headRecStatus === 'ABSENT' ? (
+                                  <span className="text-slate-400 text-[10px]">Vắng cả buổi</span>
+                                ) : absentP > 0 || rec.status === 'ABSENT' ? (
+                                  <span className="text-red-600 bg-red-50 px-2 py-0.5 rounded text-[10px] border border-red-100">
+                                    Vắng {rec.status === 'ABSENT' ? totalP || '' : absentP}{totalP ? `/${totalP}` : ''} tiết
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded text-[10px] border border-emerald-100">
+                                    ✓ Có mặt đủ{totalP ? ` ${totalP}/${totalP} tiết` : ''}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3.5 align-middle text-center">
+                                <span className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border inline-block leading-snug ${CONCLUSION_TONE_CLASS[conclusion.tone]}`}>
+                                  {conclusion.text}
                                 </span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 align-middle text-center font-bold whitespace-nowrap">
-                              {hasCheckOutPresent ? (
-                                <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded text-[10px] border border-emerald-150">✓ Có mặt</span>
-                              ) : (
-                                <span className="text-red-600 bg-red-50 px-2 py-0.5 rounded text-[10px] border border-red-150">✖ Vắng mặt</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 align-middle text-center whitespace-nowrap">
-                              <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border inline-block ${
-                                rec.status === 'PRESENT'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-250'
-                                  : rec.status === 'LATE'
-                                  ? 'bg-amber-50 text-amber-700 border-amber-250'
-                                  : 'bg-red-50 text-red-700 border-red-250'
-                              }`}>
-                                {rec.status === 'PRESENT'
-                                  ? 'Có mặt'
-                                  : rec.status === 'LATE'
-                                  ? `Đi muộn (${rec.lateMinutes ?? 0} phút)`
-                                  : rec.isExcused
-                                  ? 'Vắng mặt (Có phép)'
-                                  : 'Vắng mặt (Không phép)'}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
+                {!filterClassId ? (
+                  <div className="p-12 text-center text-slate-500 text-sm">
+                    Vui lòng chọn <strong>Lớp học phần</strong> ở bộ lọc để xem bảng tổng hợp chuyên cần của lớp.
+                  </div>
+                ) : (
+                  <>
+                    <div className="px-4 py-3 border-b border-slate-100 text-xs text-slate-600 flex flex-wrap justify-between gap-2">
+                      <span>
+                        Tổng hợp chuyên cần lớp{' '}
+                        <strong className="text-slate-900">{classes.find(c => c.id === filterClassId)?.name}</strong> ·{' '}
+                        {attendanceSummaryRows.length} sinh viên
+                      </span>
+                      <span className="text-slate-400">Chỉ tính các buổi đã chốt trong khoảng thời gian / tuần đã lọc.</span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-center text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
+                            <th className="px-3 py-3 w-12">STT</th>
+                            <th className="px-3 py-3 w-28">Mã SV</th>
+                            <th className="px-3 py-3 min-w-[160px]">Họ và tên</th>
+                            <th className="px-3 py-3 w-24">Lớp</th>
+                            <th className="px-3 py-3 w-20">Số buổi</th>
+                            <th className="px-3 py-3 w-20">Có mặt</th>
+                            <th className="px-3 py-3 w-20">Đi muộn</th>
+                            <th className="px-3 py-3 w-24">Vắng có phép</th>
+                            <th className="px-3 py-3 w-24">Vắng không phép</th>
+                            <th className="px-3 py-3 w-24">Số tiết vắng</th>
+                            <th className="px-3 py-3 w-24">Tỷ lệ có mặt</th>
+                            <th className="px-3 py-3 w-28">Điểm chuyên cần</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {attendanceSummaryRows.length === 0 ? (
+                            <tr>
+                              <td colSpan={12} className="p-10 text-center text-slate-400 italic">Không có sinh viên phù hợp.</td>
+                            </tr>
+                          ) : (
+                            attendanceSummaryRows.map((row, idx) => (
+                              <tr key={row.student.id} className="hover:bg-slate-50">
+                                <td className="px-3 py-2.5 text-slate-400">{idx + 1}</td>
+                                <td className="px-3 py-2.5 font-mono font-bold text-slate-700">{row.student.id}</td>
+                                <td className="px-3 py-2.5 font-bold text-slate-900">{row.student.name}</td>
+                                <td className="px-3 py-2.5 font-mono text-slate-600">{row.student.classId || '—'}</td>
+                                <td className="px-3 py-2.5 font-semibold">{row.sessions}</td>
+                                <td className="px-3 py-2.5 text-emerald-700 font-bold">{row.present}</td>
+                                <td className="px-3 py-2.5 text-amber-700 font-bold">{row.late}</td>
+                                <td className="px-3 py-2.5 text-sky-700 font-bold">{row.excused}</td>
+                                <td className="px-3 py-2.5 text-red-700 font-bold">{row.unexcused}</td>
+                                <td className="px-3 py-2.5 font-semibold">
+                                  {row.totalPeriods > 0 ? `${row.absentPeriods}/${row.totalPeriods}` : row.absentPeriods}
+                                </td>
+                                <td className="px-3 py-2.5">{row.rate === null ? '—' : `${row.rate}%`}</td>
+                                <td className="px-3 py-2.5">
+                                  {row.score === null ? (
+                                    <span className="text-slate-400">—</span>
+                                  ) : (
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full font-black font-mono border ${
+                                        row.score >= 8
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : row.score >= 5
+                                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                          : 'bg-red-50 text-red-700 border-red-200'
+                                      }`}
+                                    >
+                                      {row.score}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1974,7 +2228,7 @@ export default function LecturerPortal({
               }
 
               // Sort chronologically
-              allTeachingSessions.sort((a, b) => a.session.date.localeCompare(b.session.date));
+              allTeachingSessions.sort((a, b) => compareSessionTime(a.session, b.session));
 
               // Monday represent of Week 1 using safe local parts constructor
               const firstDateStr = allTeachingSessions[0].session.date;
@@ -2020,7 +2274,9 @@ export default function LecturerPortal({
                             const dStr = `${tY}-${tM}-${tD}`;
                             const dName = dayOffset === 0 ? 'Chủ Nhật' : `Thứ ${dayOffset + 1}`;
 
-                            const daysSessions = weekSessions.filter(s => s.session.date === dStr);
+                            const daysSessions = weekSessions
+                              .filter(s => s.session.date === dStr)
+                              .sort((a, b) => firstPeriodOf(a.session.timeSlot) - firstPeriodOf(b.session.timeSlot));
 
                             return (
                               <div key={dayOffset} className={`rounded-xl p-3 border min-h-[240px] h-auto pb-4 flex flex-col justify-between transition ${daysSessions.length > 0 ? 'bg-teal-50/40 border-teal-200' : 'bg-slate-50/50 border-slate-100 border-dashed'}`}>

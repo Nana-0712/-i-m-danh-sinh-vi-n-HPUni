@@ -17,6 +17,14 @@ interface DepartmentMajorMegaMenuProps {
   onChange: (dept: string, major: string) => void;
   placeholder?: string;
   className?: string;
+  /** Tùy biến nhãn để dùng menu 2 tầng cho mục khác (VD: trạng thái điểm danh) */
+  allParentLabel?: string;
+  selectedParentLabel?: (parent: string) => string;
+  allChildrenLabel?: (parent: string) => string;
+  clearTitle?: string;
+  emptyText?: string;
+  /** Giữ nguyên thứ tự truyền vào thay vì xếp A-Z */
+  keepOrder?: boolean;
 }
 
 export default function DepartmentMajorMegaMenu({
@@ -29,6 +37,12 @@ export default function DepartmentMajorMegaMenu({
   onChange,
   placeholder = '-- Tất cả Khoa & Chuyên ngành --',
   className = '',
+  allParentLabel = 'Tất cả Khoa',
+  selectedParentLabel = (p: string) => `Khoa: ${p}`,
+  allChildrenLabel = (p: string) => `Tất cả ngành thuộc ${p}`,
+  clearTitle = 'Xóa lọc Khoa & Ngành',
+  emptyText = 'Chưa có dữ liệu Khoa.',
+  keepOrder = false,
 }: DepartmentMajorMegaMenuProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [hoveredDept, setHoveredDept] = useState<string>('');
@@ -44,8 +58,8 @@ export default function DepartmentMajorMegaMenu({
           ...departments.map((d) => d.name).filter(Boolean),
           ...extraDeptNames.filter(Boolean),
         ])
-      ).sort((a, b) => a.localeCompare(b, 'vi')),
-    [departments, extraDeptNames]
+      ).sort((a, b) => (keepOrder ? 0 : a.localeCompare(b, 'vi'))),
+    [departments, extraDeptNames, keepOrder]
   );
 
   const majorsMap = useMemo(() => {
@@ -55,11 +69,11 @@ export default function DepartmentMajorMegaMenu({
       const fromDept = deptObj?.majors || [];
       const fromExtra = extraMajorsByDept[deptName] || [];
       map[deptName] = Array.from(new Set([...fromDept, ...fromExtra].filter(Boolean))).sort((a, b) =>
-        a.localeCompare(b, 'vi')
+        keepOrder ? 0 : a.localeCompare(b, 'vi')
       );
     });
     return map;
-  }, [deptNames, departments, extraMajorsByDept]);
+  }, [deptNames, departments, extraMajorsByDept, keepOrder]);
 
   // Initially display only the Department list when opened
   useEffect(() => {
@@ -92,7 +106,7 @@ export default function DepartmentMajorMegaMenu({
   const displayLabel = isDeptAll
     ? placeholder
     : isMajorAll
-    ? `Khoa: ${selectedDept}`
+    ? selectedParentLabel(selectedDept)
     : `${selectedDept} › ${selectedMajor}`;
 
   return (
@@ -123,7 +137,7 @@ export default function DepartmentMajorMegaMenu({
                 onChange(allValue, allValue);
                 setIsOpen(false);
               }}
-              title="Xóa lọc Khoa & Ngành"
+              title={clearTitle}
               className="p-0.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-white cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
@@ -154,7 +168,7 @@ export default function DepartmentMajorMegaMenu({
                   : 'text-slate-700 hover:bg-slate-100 font-medium'
               }`}
             >
-              <span>Tất cả Khoa</span>
+              <span>{allParentLabel}</span>
               {isDeptAll && <Check className="h-3.5 w-3.5 shrink-0" />}
             </button>
 
@@ -183,7 +197,7 @@ export default function DepartmentMajorMegaMenu({
                       setIsOpen(false);
                     }}
                     className="flex-1 text-left px-3 py-2 cursor-pointer truncate flex items-center justify-between gap-2"
-                    title={`Chọn Khoa ${deptName}`}
+                    title={keepOrder ? deptName : `Chọn Khoa ${deptName}`}
                   >
                     <span className="truncate">{deptName}</span>
                     {majorCount === 0 && isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
@@ -198,7 +212,7 @@ export default function DepartmentMajorMegaMenu({
                       className={`px-2 py-2 cursor-pointer shrink-0 flex items-center gap-0.5 text-[10px] ${
                         isSelected ? 'text-blue-100 hover:text-white' : 'text-slate-400 hover:text-blue-600'
                       }`}
-                      title="Xem chuyên ngành trực thuộc"
+                      title={keepOrder ? "Xem mục chi tiết" : "Xem chuyên ngành trực thuộc"}
                     >
                       <span>{majorCount}</span>
                       <ChevronRight className="h-3.5 w-3.5" />
@@ -210,7 +224,7 @@ export default function DepartmentMajorMegaMenu({
 
             {deptNames.length === 0 && (
               <div className="px-3 py-6 text-center text-xs text-slate-400">
-                Chưa có dữ liệu Khoa.
+                {emptyText}
               </div>
             )}
           </div>
@@ -230,7 +244,7 @@ export default function DepartmentMajorMegaMenu({
                     : 'text-blue-700 bg-blue-50/60 hover:bg-blue-50 font-semibold'
                 }`}
               >
-                <span className="truncate">Tất cả ngành thuộc {hoveredDept}</span>
+                <span className="truncate">{allChildrenLabel(hoveredDept)}</span>
                 {!isDeptAll && selectedDept === hoveredDept && isMajorAll && (
                   <Check className="h-3.5 w-3.5 shrink-0" />
                 )}

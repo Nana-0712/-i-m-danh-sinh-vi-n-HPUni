@@ -244,6 +244,12 @@ export interface AttendanceRecord {
   checkOutStatus?: 'PRESENT' | 'ABSENT';
   /** false = mới điểm danh đầu giờ, chưa chốt; true/undefined = buổi học đã chốt (hoàn tất) */
   finalized?: boolean;
+  /** Số tiết vắng do giảng viên nhập ở cột Cuối giờ (0 / để trống = có mặt đủ) */
+  absentPeriods?: number;
+  /** Tổng số tiết của buổi học (lưu khi chốt để hiển thị "vắng k/n tiết") */
+  totalPeriods?: number;
+  /** Lý do vắng (với sinh viên vắng có phép từ đầu giờ) */
+  excuseReason?: string;
 }
 
 export interface AcademicResult {

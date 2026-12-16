@@ -40,6 +40,7 @@ import {
   cleanAcademicYearString,
   getClassSemesterParts,
 } from '../lib/semester.ts';
+import { naturalCompare } from '../lib/sorting.ts';
 
 function formatToDateVN(d?: string): string {
   if (!d) return '';
@@ -838,7 +839,8 @@ export default function OfficerPortal({
     if (selectedZoneFilter !== 'ALL' && room.zone !== selectedZoneFilter) return false;
     if (selectedStatusFilter !== 'ALL' && room.status !== selectedStatusFilter) return false;
     return true;
-  });
+  // Sắp xếp theo Toà rồi đến Phòng học
+  }).sort((a, b) => naturalCompare(a.building, b.building) || naturalCompare(a.name, b.name) || naturalCompare(a.id, b.id));
 
   const handleExportCoursesExcel = async () => {
     const todayStr = new Date().toISOString().split('T')[0];
@@ -1084,6 +1086,12 @@ export default function OfficerPortal({
       ...students.map(s => s.department).filter(Boolean),
     ])
   ).sort((a, b) => a.localeCompare(b, 'vi'));
+
+  // Khoa lấy đúng theo mục Quản lý Khoa (bỏ khoa đã khoá), xếp theo mã khoa
+  const managedDepartmentNames = [...departments]
+    .filter(d => !d.isLocked && d.name)
+    .sort((a, b) => naturalCompare(a.code, b.code) || naturalCompare(a.name, b.name))
+    .map(d => d.name);
 
   const allCohorts = Array.from(
     new Set([
@@ -2282,10 +2290,10 @@ export default function OfficerPortal({
                           className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
                         >
                           <option value="">-- Chọn Khoa --</option>
-                          {cDept && !allDepartmentNames.includes(cDept) && (
+                          {cDept && !managedDepartmentNames.includes(cDept) && (
                             <option value={cDept}>{cDept}</option>
                           )}
-                          {allDepartmentNames.map(d => (
+                          {managedDepartmentNames.map(d => (
                             <option key={d} value={d}>{d}</option>
                           ))}
                         </select>
@@ -2545,7 +2553,7 @@ export default function OfficerPortal({
                           {cRoom && !rooms.some(r => r.id === cRoom) && (
                             <option value={cRoom}>{cRoom}</option>
                           )}
-                          {rooms.map(r => (
+                          {[...rooms].sort((a, b) => naturalCompare(a.building, b.building) || naturalCompare(a.name, b.name)).map(r => (
                             <option key={r.id} value={r.id} disabled={r.status === 'MAINTENANCE' && r.id !== cRoom}>
                               {r.name} ({r.id}) {r.status === 'MAINTENANCE' ? '[BẢO TRÌ]' : ''}
                             </option>

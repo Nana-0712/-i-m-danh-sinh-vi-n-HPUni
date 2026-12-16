@@ -21,6 +21,7 @@ import {
   type StudentProgramView,
 } from '../lib/studentPrograms.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
+import { naturalCompare, sortPeople, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
 
 interface AdminClassesManagerProps {
   adminClasses: AdminClass[];
@@ -49,6 +50,8 @@ export default function AdminClassesManager({
 }: AdminClassesManagerProps) {
   // Add / Edit Class modal state
   const [showClassModal, setShowClassModal] = useState(false);
+  // Thứ tự sinh viên trong chi tiết lớp: mặc định họ tên A → Z
+  const [memberSort, setMemberSort] = useState<PersonSortMode>('NAME_ASC');
   const [editingClass, setEditingClass] = useState<AdminClass | null>(null);
   const [cId, setCId] = useState('');
   const [cName, setCName] = useState('');
@@ -215,7 +218,7 @@ export default function AdminClassesManager({
     : null;
 
   const classStudents = selectedClass
-    ? students.filter((s) => isStudentInClass(s, selectedClass.id))
+    ? sortPeople(students.filter((s) => isStudentInClass(s, selectedClass.id)), memberSort)
     : [];
 
   // Các chương trình (ngành chính hoặc chương trình 2, 3...) thuộc Khoa của lớp và chưa nằm trong lớp này
@@ -317,7 +320,8 @@ export default function AdminClassesManager({
       (cls.major || '').toLowerCase().includes(q) ||
       (advisor && advisor.name.toLowerCase().includes(q));
     return matchDept && matchMajor && matchCohort && matchSearch;
-  });
+  // Sắp xếp tự nhiên theo tên lớp: "CNTT 1 K24" đứng trước "CNTT 3 K24"
+  }).sort((a, b) => naturalCompare(a.name, b.name) || naturalCompare(a.id, b.id));
 
   const handleExportAdminClassesExcel = async () => {
     await exportTableToExcel({
@@ -496,6 +500,16 @@ export default function AdminClassesManager({
             <div className="text-xs font-bold text-slate-800">
               Danh sách sinh viên thuộc lớp {selectedClass.id} ({classStudents.length} sinh viên)
             </div>
+            <select
+              value={memberSort}
+              onChange={(e) => setMemberSort(e.target.value as PersonSortMode)}
+              className="px-3 py-1.5 border border-slate-200 bg-white rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+              title="Thứ tự sắp xếp"
+            >
+              {PERSON_SORT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>Sắp xếp: {o.label}</option>
+              ))}
+            </select>
           </div>
 
           <div className="overflow-x-auto">
