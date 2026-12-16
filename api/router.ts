@@ -339,11 +339,10 @@ function resolveTeacherUsername(t: Doc, departments: Doc[]): string {
   const deptName = String(t.department || '').trim();
   const deptSlug = deptName ? departmentNameSlug(deptName) : '';
   if (explicit) {
-    // Tên cũ sinh tự động theo MÃ khoa (VD nguyenthimai_2) -> dạng theo tên khoa (nguyenthimai_cntt)
-    const matched = departments.find((d) => String(d.name || '').trim().toLowerCase() === deptName.toLowerCase());
-    const codeSlug = matched?.code ? asciiWords(String(matched.code)).join('') : '';
-    if (nameSlug && deptSlug && codeSlug && codeSlug !== deptSlug) {
-      const m = explicit.match(new RegExp(`^${nameSlug}(\\d*)_${codeSlug}$`));
+    // Mọi tên dạng <họ tên>[số]_<gì đó> (còn gắn mã khoa / khoa cũ) -> <họ tên>[số]_<chữ viết tắt tên khoa>
+    void departments;
+    if (nameSlug && deptSlug) {
+      const m = explicit.match(new RegExp(`^${nameSlug}(\\d*)(?:_[a-z0-9]*)?$`));
       if (m) return `${nameSlug}${m[1]}_${deptSlug}`;
     }
     return explicit;

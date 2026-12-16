@@ -138,18 +138,11 @@ export function resolveDepartmentSlug(
   departmentName?: string,
   departments?: Department[]
 ): string {
+  // Phần khoa của tên đăng nhập lấy theo TÊN khoa (chữ cái đầu mỗi từ), không phụ thuộc mã khoa.
+  // VD: "Công nghệ thông tin" -> "cntt", "Kinh tế" -> "kt"
+  void departments;
   const cleanDept = (departmentName || '').trim();
   if (!cleanDept) return '';
-
-  if (departments && departments.length > 0) {
-    const matched = departments.find(
-      (d) => d.name.trim().toLowerCase() === cleanDept.toLowerCase()
-    );
-    if (matched?.code) {
-      const codeSlug = normalizeAsciiWords(matched.code).join('');
-      if (codeSlug) return codeSlug;
-    }
-  }
 
   const words = normalizeAsciiWords(cleanDept);
   if (words.length === 0) return '';
@@ -158,7 +151,7 @@ export function resolveDepartmentSlug(
 }
 
 /**
- * Tạo tên đăng nhập giảng viên theo quy tắc: <họ tên không dấu liền nhau>_<mã khoa>
+ * Tạo tên đăng nhập giảng viên theo quy tắc: <họ tên không dấu liền nhau>_<chữ viết tắt tên khoa>
  * Ví dụ: "Nguyễn Khánh Linh", khoa "Công nghệ thông tin" (CNTT) -> "nguyenkhanhlinh_cntt"
  */
 export function generateTeacherUsername(
@@ -203,12 +196,32 @@ export function generateUniqueTeacherUsername(
   return candidate;
 }
 
+/**
+ * Chuẩn hóa tên đăng nhập giảng viên về đúng dạng <họ tên>_<chữ viết tắt tên khoa>.
+ * Mọi tên dạng "<họ tên>[số]_<gì đó>" (VD còn gắn mã khoa "nguyenthimai_2", "nguyenthimai_k01",
+ * hoặc khoa cũ) đều được đổi phần sau dấu "_" thành chữ viết tắt của tên khoa hiện tại.
+ * Tên do quản trị viên tự đặt theo kiểu khác hẳn (không bắt đầu bằng họ tên) thì giữ nguyên.
+ */
+export function upgradeLegacyTeacherUsername(
+  username: string,
+  teacher: Pick<Teacher, 'name' | 'department'>,
+  departments?: Department[]
+): string {
+  void departments;
+  const clean = (username || '').trim().toLowerCase();
+  const nameSlug = toAsciiSlugFromName(teacher.name || '');
+  const nameDeptSlug = resolveDepartmentSlug((teacher.department || '').trim());
+  if (!clean || !nameSlug || !nameDeptSlug) return clean;
+  const m = clean.match(new RegExp(`^${nameSlug}(\\d*)(?:_[a-z0-9]*)?$`));
+  return m ? `${nameSlug}${m[1]}_${nameDeptSlug}` : clean;
+}
+
 export function resolveTeacherUsername(
   teacher: Pick<Teacher, 'id' | 'name' | 'department' | 'username'>,
   departments?: Department[]
 ): string {
   const explicit = (teacher.username || '').trim().toLowerCase();
-  if (explicit) return explicit;
+  if (explicit) return upgradeLegacyTeacherUsername(explicit, teacher, departments);
   const generated = generateTeacherUsername(teacher.name || '', teacher.department, departments);
   return generated || (teacher.id || '').trim().toLowerCase();
 }
@@ -276,10 +289,7 @@ export function normalizeTeacherProfile(
 ): Teacher {
   const recovery = resolveRecoveryEmail(teacher);
   const schoolEmail = resolveSchoolEmail(teacher);
-  const username =
-    (teacher.username || '').trim().toLowerCase() ||
-    generateTeacherUsername(teacher.name || '', teacher.department, departments) ||
-    undefined;
+  const username = resolveTeacherUsername(teacher, departments) || undefined;
   return {
     ...teacher,
     username,
