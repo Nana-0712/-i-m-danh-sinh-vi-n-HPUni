@@ -10,7 +10,7 @@ import {
   Calendar, Key, Download, CheckCircle, Info, LogOut, Lock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Teacher, Student, ClassSection, AttendanceRecord, PlayRoom, Course, Department } from '../types.ts';
+import { Teacher, Student, ClassSection, AttendanceRecord, PlayRoom, Course, Department, AdminClass } from '../types.ts';
 import PortalSidebarLayout from './PortalSidebarLayout.tsx';
 import AvatarImage from './AvatarImage.tsx';
 import PasswordStrengthChecklist from './PasswordStrengthChecklist.tsx';
@@ -54,7 +54,7 @@ import {
 } from '../lib/attendanceScoring.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import { getClassSemesterParts } from '../lib/semester.ts';
-import { compareSessionTime, firstPeriodOf, splitScheduleString, sortPeople } from '../lib/sorting.ts';
+import { compareSessionTime, firstPeriodOf, splitScheduleString, sortPeople, naturalCompare } from '../lib/sorting.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 
 export { getPeriodsFromTimeSlot, getPeriodTimeRange };
@@ -63,6 +63,8 @@ interface LecturerPortalProps {
   teacher: Teacher;
   classes: ClassSection[];
   departments?: Department[];
+  /** Lớp hành chính (để hiển thị lớp cố vấn phụ trách, chỉ xem) */
+  adminClasses?: AdminClass[];
   courses?: Course[];
   rooms?: PlayRoom[];
   students: Student[];
@@ -78,6 +80,7 @@ export default function LecturerPortal({
   teacher,
   classes,
   departments = [],
+  adminClasses = [],
   courses = [],
   rooms = [],
   students,
@@ -215,6 +218,10 @@ export default function LecturerPortal({
   // Form profile edits for Lecturer
   const schoolEmail = resolveSchoolEmail(teacher);
   const teacherUsername = resolveTeacherUsername(teacher, departments);
+  // Lớp hành chính mà giảng viên đang làm cố vấn học tập (bỏ lớp đã khóa), xếp tự nhiên theo tên
+  const advisedClasses = adminClasses
+    .filter(ac => ac.advisorTeacherId === teacher.id && !ac.isLocked)
+    .sort((a, b) => naturalCompare(a.name, b.name) || naturalCompare(a.id, b.id));
   const [phone, setPhone] = useState(teacher.phone || '');
   const [recoveryEmail, setRecoveryEmail] = useState(() => resolveRecoveryEmail(teacher));
   const [avatarUrl, setAvatarUrl] = useState(teacher.avatarUrl || '');
@@ -1064,6 +1071,16 @@ export default function LecturerPortal({
       students.filter(st => (st.enrolledClassIds || []).includes(cls.id) && matchHistoryStudent(st)),
       'NAME_ASC'
     );
+    // Tổng số buổi / số tiết THEO LỊCH của lớp học phần trong phạm vi lọc (tất cả các tuần = cả học phần)
+    const scopeSessions = (cls.lessonSessions || []).filter(sess => {
+      const key = sess.date;
+      if (!key) return false;
+      if (selectedWeek && (key < selectedWeek.start || key > selectedWeek.end)) return false;
+      if (filterFromDate && key < filterFromDate) return false;
+      if (filterToDate && key > filterToDate) return false;
+      return true;
+    });
+    const scheduledPeriods = scopeSessions.reduce((sum, sess) => sum + countSessionPeriods(sess.timeSlot), 0);
     return enrolled.map(st => {
       const recs = myAttendanceRecords
         .filter(r => r.classSectionId === cls.id && r.studentId === st.id && matchHistoryTime(r))
@@ -1076,16 +1093,16 @@ export default function LecturerPortal({
         (sum, r) => sum + (r.status === 'ABSENT' ? r.absentPeriods ?? r.totalPeriods ?? 0 : r.absentPeriods || 0),
         0
       );
-      const totalPeriods = recs.reduce((sum, r) => sum + (r.totalPeriods || 0), 0);
       return {
         student: st,
         sessions: recs.length,
+        scheduledSessions: scopeSessions.length,
         present,
         late,
         excused,
         unexcused,
         absentPeriods,
-        totalPeriods,
+        totalPeriods: scheduledPeriods,
         score: recs.length > 0 ? calculateAttendanceScore(recs) : null,
         rate: recs.length > 0 ? Math.round(((present + late) / recs.length) * 100) : null,
       };
@@ -2129,7 +2146,9 @@ export default function LecturerPortal({
                         <strong className="text-slate-900">{classes.find(c => c.id === filterClassId)?.name}</strong> ·{' '}
                         {attendanceSummaryRows.length} sinh viên
                       </span>
-                      <span className="text-slate-400">Chỉ tính các buổi đã chốt trong khoảng thời gian / tuần đã lọc.</span>
+                      <span className="text-slate-400">
+                        Số tiết vắng = tiết vắng của các buổi đã chốt / tổng số tiết theo lịch của lớp trong tuần, khoảng thời gian đã lọc.
+                      </span>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-center text-xs border-collapse">
@@ -2139,7 +2158,7 @@ export default function LecturerPortal({
                             <th className="px-3 py-3 w-28">Mã SV</th>
                             <th className="px-3 py-3 min-w-[160px]">Họ và tên</th>
                             <th className="px-3 py-3 w-24">Lớp</th>
-                            <th className="px-3 py-3 w-20">Số buổi</th>
+                            <th className="px-3 py-3 w-24">Buổi đã chốt</th>
                             <th className="px-3 py-3 w-20">Có mặt</th>
                             <th className="px-3 py-3 w-20">Đi muộn</th>
                             <th className="px-3 py-3 w-24">Vắng có phép</th>
@@ -2161,7 +2180,10 @@ export default function LecturerPortal({
                                 <td className="px-3 py-2.5 font-mono font-bold text-slate-700">{row.student.id}</td>
                                 <td className="px-3 py-2.5 font-bold text-slate-900">{row.student.name}</td>
                                 <td className="px-3 py-2.5 font-mono text-slate-600">{row.student.classId || '—'}</td>
-                                <td className="px-3 py-2.5 font-semibold">{row.sessions}</td>
+                                <td className="px-3 py-2.5 font-semibold">
+                                  {row.sessions}
+                                  <span className="text-slate-400 font-normal">/{row.scheduledSessions}</span>
+                                </td>
                                 <td className="px-3 py-2.5 text-emerald-700 font-bold">{row.present}</td>
                                 <td className="px-3 py-2.5 text-amber-700 font-bold">{row.late}</td>
                                 <td className="px-3 py-2.5 text-sky-700 font-bold">{row.excused}</td>
@@ -2357,14 +2379,24 @@ export default function LecturerPortal({
                 </div>
 
                 <div className="mt-6 border-t border-slate-100 pt-4 text-left space-y-2.5 text-xs text-slate-600">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400 font-semibold">Tài khoản:</span>
-                    <span className="font-mono">{teacherUsername}</span>
-                  </div>
                   <div className="flex justify-between">
                     <span className="text-slate-400 font-semibold">Học vị / Chức danh:</span>
                     <span className="font-medium">{teacher.degree || 'Giảng viên cơ hữu'}</span>
                   </div>
+                  {/* Lớp cố vấn: lấy từ Quản lý lớp (chỉ xem, phân công tại Quản lý lớp); không phụ trách lớp nào thì ẩn */}
+                  {advisedClasses.length > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <span className="text-slate-400 font-semibold shrink-0">Lớp cố vấn phụ trách:</span>
+                      <span className="font-medium text-right">
+                        {advisedClasses.map(ac => (
+                          <span key={ac.id} className="block">
+                            {ac.name}
+                            <span className="text-slate-400 font-mono"> ({ac.id})</span>
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -327,21 +327,28 @@ function stripTeacherTitlePrefix(name: string): string {
     .trim();
 }
 
+// Tên đăng nhập giảng viên: <họ tên không dấu liền nhau>_<chữ cái đầu tên khoa> (không phụ thuộc mã khoa)
+function departmentNameSlug(deptName: string): string {
+  const w = asciiWords(deptName);
+  return w.length === 1 ? w[0] : w.map((x) => x[0]).join('');
+}
+
 function resolveTeacherUsername(t: Doc, departments: Doc[]): string {
   const explicit = String(t.username || '').trim().toLowerCase();
-  if (explicit) return explicit;
   const nameSlug = asciiWords(stripTeacherTitlePrefix(t.name || '')).join('');
-  if (!nameSlug) return String(t.id || '').trim().toLowerCase();
   const deptName = String(t.department || '').trim();
-  let deptSlug = '';
-  if (deptName) {
+  const deptSlug = deptName ? departmentNameSlug(deptName) : '';
+  if (explicit) {
+    // Tên cũ sinh tự động theo MÃ khoa (VD nguyenthimai_2) -> dạng theo tên khoa (nguyenthimai_cntt)
     const matched = departments.find((d) => String(d.name || '').trim().toLowerCase() === deptName.toLowerCase());
-    if (matched?.code) deptSlug = asciiWords(matched.code).join('');
-    if (!deptSlug) {
-      const w = asciiWords(deptName);
-      deptSlug = w.length === 1 ? w[0] : w.map((x) => x[0]).join('');
+    const codeSlug = matched?.code ? asciiWords(String(matched.code)).join('') : '';
+    if (nameSlug && deptSlug && codeSlug && codeSlug !== deptSlug) {
+      const m = explicit.match(new RegExp(`^${nameSlug}(\\d*)_${codeSlug}$`));
+      if (m) return `${nameSlug}${m[1]}_${deptSlug}`;
     }
+    return explicit;
   }
+  if (!nameSlug) return String(t.id || '').trim().toLowerCase();
   return deptSlug ? `${nameSlug}_${deptSlug}` : nameSlug;
 }
 
