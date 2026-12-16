@@ -21,7 +21,8 @@ import {
   type StudentProgramView,
 } from '../lib/studentPrograms.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
-import { naturalCompare, sortPeople, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
+import { naturalCompare, sortPeople, type PersonSortMode } from '../lib/sorting.ts';
+import SortableHeader from './SortableHeader.tsx';
 
 interface AdminClassesManagerProps {
   adminClasses: AdminClass[];
@@ -500,24 +501,14 @@ export default function AdminClassesManager({
             <div className="text-xs font-bold text-slate-800">
               Danh sách sinh viên thuộc lớp {selectedClass.id} ({classStudents.length} sinh viên)
             </div>
-            <select
-              value={memberSort}
-              onChange={(e) => setMemberSort(e.target.value as PersonSortMode)}
-              className="px-3 py-1.5 border border-slate-200 bg-white rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-              title="Thứ tự sắp xếp"
-            >
-              {PERSON_SORT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>Sắp xếp: {o.label}</option>
-              ))}
-            </select>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-center text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
-                  <th className="px-4 py-3.5 w-28 text-center whitespace-nowrap">Mã SV</th>
-                  <th className="px-4 py-3.5 min-w-[170px] text-center">Họ và Tên</th>
+                  <SortableHeader className="px-4 py-3.5 w-28 text-center whitespace-nowrap" label="Mã SV" field="ID" mode={memberSort} onChange={setMemberSort} />
+                  <SortableHeader className="px-4 py-3.5 min-w-[170px] text-center" label="Họ và Tên" field="NAME" mode={memberSort} onChange={setMemberSort} />
                   <th className="px-4 py-3.5 min-w-[160px] text-center">Chuyên ngành</th>
                   <th className="px-4 py-3.5 min-w-[200px] text-center">Email / SĐT</th>
                   <th className="px-4 py-3.5 w-40 text-center whitespace-nowrap">Trạng thái học tập</th>

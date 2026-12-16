@@ -37,7 +37,8 @@ import {
 } from '../lib/accountLock.ts';
 import DepartmentMajorMegaMenu from './DepartmentMajorMegaMenu.tsx';
 import AvatarImage from './AvatarImage.tsx';
-import { sortPeople, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
+import { sortPeople, type PersonSortMode } from '../lib/sorting.ts';
+import SortableHeader from './SortableHeader.tsx';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import { normalizeAvatarUrl, compressAvatarFileToDataUrl } from '../lib/imageUrl.ts';
 import {
@@ -1192,17 +1193,6 @@ export default function ProfileDirectorySection({
               <option value="LOCKED">Đang bị khóa</option>
             </select>
 
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as PersonSortMode)}
-              className="w-full px-3 py-2 border border-slate-200 bg-white rounded-xl font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-              title="Thứ tự sắp xếp"
-            >
-              {PERSON_SORT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>Sắp xếp: {o.label}</option>
-              ))}
-            </select>
-
             {mode === 'student' &&
               (searchQuery ||
                 deptFilter !== 'ALL' ||
@@ -1235,8 +1225,8 @@ export default function ProfileDirectorySection({
             <table className="w-full text-center text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-                  <th className="px-4 py-3.5 w-28 text-center whitespace-nowrap">Mã SV</th>
-                  <th className="px-4 py-3.5 min-w-[160px] text-center">Họ tên</th>
+                  <SortableHeader className="px-4 py-3.5 w-28 text-center whitespace-nowrap" label="Mã SV" field="ID" mode={sortMode} onChange={setSortMode} />
+                  <SortableHeader className="px-4 py-3.5 min-w-[160px] text-center" label="Họ tên" field="NAME" mode={sortMode} onChange={setSortMode} />
                   <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Lớp</th>
                   <th className="px-4 py-3.5 w-20 text-center whitespace-nowrap">Khóa</th>
                   <th className="px-4 py-3.5 min-w-[180px] text-center">Khoa / Chuyên ngành</th>
@@ -1370,8 +1360,8 @@ export default function ProfileDirectorySection({
             <table className="w-full text-center text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200">
-                  <th className="px-4 py-3.5 w-24 text-center whitespace-nowrap">Mã GV</th>
-                  <th className="px-4 py-3.5 min-w-[180px] text-center">Họ tên</th>
+                  <SortableHeader className="px-4 py-3.5 w-24 text-center whitespace-nowrap" label="Mã GV" field="ID" mode={sortMode} onChange={setSortMode} />
+                  <SortableHeader className="px-4 py-3.5 min-w-[180px] text-center" label="Họ tên" field="NAME" mode={sortMode} onChange={setSortMode} />
                   <th className="px-4 py-3.5 min-w-[160px] text-center">Khoa</th>
                   <th className="px-4 py-3.5 w-40 text-center whitespace-nowrap">Trạng thái công tác</th>
                   <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Số lớp đang dạy</th>

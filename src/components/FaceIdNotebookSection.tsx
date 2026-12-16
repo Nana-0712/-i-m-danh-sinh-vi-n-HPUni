@@ -18,7 +18,8 @@ import { registerFace, deleteFace as deleteFaceOnServer, resolveFaceImageUrl } f
 import { analyzeUploadedFaceImage, readFileAsDataUrl, FaceImageQualityResult } from '../lib/faceImageQuality.ts';
 import { exportTableToExcel } from '../lib/excelExport.ts';
 import LiveFaceScanner from './LiveFaceScanner.tsx';
-import { sortPeople, naturalCompare, PERSON_SORT_OPTIONS, type PersonSortMode } from '../lib/sorting.ts';
+import { sortPeople, naturalCompare, type PersonSortMode } from '../lib/sorting.ts';
+import SortableHeader from './SortableHeader.tsx';
 
 /** Thu nhỏ ảnh mẫu (để lưu trong hồ sơ, tránh vượt giới hạn 1MB/bản ghi của Firestore). */
 function shrinkDataUrl(dataUrl: string, maxSide = 240, quality = 0.72): Promise<string> {
@@ -849,7 +850,7 @@ export default function FaceIdNotebookSection({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-center">
           {/* Search query */}
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -910,20 +911,6 @@ export default function FaceIdNotebookSection({
             ))}
           </select>
 
-          {/* Thứ tự sắp xếp */}
-          <select
-            value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as PersonSortMode)}
-            title="Thứ tự sắp xếp"
-            className="w-full h-10 px-3 border border-slate-200 rounded-xl text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-slate-800"
-          >
-            {PERSON_SORT_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                Sắp xếp: {o.label}
-              </option>
-            ))}
-          </select>
-
           {/* Unregistered filter */}
           <label className="h-10 flex items-center gap-2 px-3 border border-slate-200 hover:border-slate-300 rounded-xl bg-slate-50 text-slate-700 cursor-pointer text-xs select-none font-semibold">
             <input
@@ -943,8 +930,8 @@ export default function FaceIdNotebookSection({
           <table className="w-full text-center text-xs border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
-                <th className="px-4 py-3.5 w-32 text-center whitespace-nowrap">Mã sinh viên</th>
-                <th className="px-4 py-3.5 min-w-[170px] text-center">Họ và Tên</th>
+                <SortableHeader className="px-4 py-3.5 w-32 text-center whitespace-nowrap" label="Mã sinh viên" field="ID" mode={sortMode} onChange={setSortMode} />
+                <SortableHeader className="px-4 py-3.5 min-w-[170px] text-center" label="Họ và Tên" field="NAME" mode={sortMode} onChange={setSortMode} />
                 <th className="px-4 py-3.5 min-w-[130px] text-center whitespace-nowrap">Khóa / Lớp</th>
                 <th className="px-4 py-3.5 min-w-[150px] text-center">Khoa đào tạo</th>
                 <th className="px-4 py-3.5 w-36 text-center whitespace-nowrap">Trạng thái Face ID</th>
