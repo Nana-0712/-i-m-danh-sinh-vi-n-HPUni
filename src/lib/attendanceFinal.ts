@@ -77,7 +77,8 @@ export const resolveAttendanceConclusion = (
 export type ConclusionTone = 'present' | 'late' | 'excused' | 'absent';
 
 /**
- * Câu kết luận hiển thị, VD: "Có mặt, vắng 2/4 tiết", "Đi muộn 7 phút", "Vắng có phép 4/4 tiết – Lý do: ốm".
+ * Câu kết luận hiển thị, VD: "Có mặt, vắng 2/4 tiết – Lý do: đi khám", "Đi muộn 7 phút", "Vắng có phép 4/4 tiết – Lý do: ốm".
+ * Lý do (không bắt buộc) được ghi cho vắng có phép và cho trường hợp vắng một số tiết cuối giờ.
  * Dùng chung cho bảng kiểm diện, nhật ký điểm danh chi tiết và nhật ký của sinh viên.
  */
 export const describeAttendance = (
@@ -92,12 +93,15 @@ export const describeAttendance = (
       const reason = (r.excuseReason || '').trim();
       return { text: `Vắng có phép${frac(k)}${reason ? ` – Lý do: ${reason}` : ''}`, tone: 'excused' };
     }
-    return { text: `Vắng không phép${frac(k)}`, tone: 'absent' };
+    const reason = (r.excuseReason || '').trim();
+    return { text: `Vắng không phép${frac(k)}${reason ? ` – Lý do: ${reason}` : ''}`, tone: 'absent' };
   }
   const k = Math.max(0, r.absentPeriods || 0);
+  const reason = k > 0 ? (r.excuseReason || '').trim() : '';
   const partial = k > 0 ? (total > 0 ? `, vắng ${k}/${total} tiết` : `, vắng ${k} tiết`) : '';
-  if (r.status === 'LATE') return { text: `Đi muộn ${r.lateMinutes ?? 0} phút${partial}`, tone: 'late' };
-  return { text: `Có mặt${partial}`, tone: 'present' };
+  const reasonText = reason ? ` – Lý do: ${reason}` : '';
+  if (r.status === 'LATE') return { text: `Đi muộn ${r.lateMinutes ?? 0} phút${partial}${reasonText}`, tone: 'late' };
+  return { text: `Có mặt${partial}${reasonText}`, tone: 'present' };
 };
 
 export const CONCLUSION_TONE_CLASS: Record<ConclusionTone, string> = {

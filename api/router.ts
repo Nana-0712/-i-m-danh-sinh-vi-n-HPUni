@@ -650,7 +650,8 @@ async function autoFinalizeEndedSessions(db: Db, force = false) {
             checkInStatus: checkIn || 'ABSENT',
             checkOutStatus: absentPeriods === 0 ? 'PRESENT' : 'ABSENT',
             isExcused: finalStatus === 'ABSENT' ? excused : undefined,
-            excuseReason: finalStatus === 'ABSENT' && excused ? rec.excuseReason : undefined,
+            // Lý do (không bắt buộc): giữ cho vắng có phép và cho trường hợp vắng một số tiết cuối giờ
+            excuseReason: excused || (checkIn !== null && checkIn !== 'ABSENT' && k > 0) ? rec.excuseReason : undefined,
             absentPeriods,
             totalPeriods: total,
             sessionDate: s.date,

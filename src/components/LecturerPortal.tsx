@@ -186,7 +186,7 @@ export default function LecturerPortal({
   // Cột Cuối giờ: số tiết vắng giảng viên nhập (chuỗi đang gõ) + thông báo lỗi nhập
   const [absentInput, setAbsentInput] = useState<Record<string, string>>({});
   const [absentInputError, setAbsentInputError] = useState<Record<string, string>>({});
-  // Lý do vắng có phép (đầu giờ) đang gõ
+  // Lý do (không bắt buộc) đang gõ: vắng có phép, hoặc vắng một số tiết cuối giờ
   const [reasonInput, setReasonInput] = useState<Record<string, string>>({});
   // Danh dau "co phep" cho tung sinh vien trong bang tong hop kiem duyet
   const [excusedMarkMap, setExcusedMarkMap] = useState<Record<string, boolean>>({});
@@ -397,7 +397,11 @@ export default function LecturerPortal({
           checkOutStatus: result.absentPeriods === 0 ? 'PRESENT' : 'ABSENT',
           absentPeriods: result.absentPeriods,
           totalPeriods,
-          excuseReason: result.isExcused ? reason : undefined,
+          // Lý do (không bắt buộc): vắng có phép, hoặc đi học nhưng vắng một số tiết cuối giờ
+          excuseReason:
+            (result.isExcused || (checkIn !== null && checkIn !== 'ABSENT' && absentPeriods > 0)) && reason
+              ? reason
+              : undefined,
           sessionDate: todayStr,
           finalized: true,
         });
@@ -1726,12 +1730,13 @@ export default function LecturerPortal({
                                       <span className={`px-2.5 py-1 rounded-full text-xs font-bold border inline-block whitespace-nowrap ${CONCLUSION_TONE_CLASS[conclusion.tone]}`}>
                                         {conclusion.text}
                                       </span>
-                                      {result.isExcused && todayRec && (
+                                      {(result.isExcused || (!absentWholeSession && result.absentPeriods > 0)) && todayRec && (
                                         <input
                                           type="text"
                                           value={reasonInput[stu.id] ?? todayRec.excuseReason ?? ''}
                                           disabled={isRowLocked}
-                                          placeholder="Nhập lý do vắng có phép..."
+                                          placeholder={result.isExcused ? 'Lý do vắng có phép (không bắt buộc)...' : 'Lý do vắng tiết (không bắt buộc)...'}
+                                          title="Không bắt buộc — có thể để trống"
                                           onChange={(e) => setReasonInput(prev => ({ ...prev, [stu.id]: e.target.value }))}
                                           onBlur={(e) => saveReason(e.target.value)}
                                           onKeyDown={(e) => {
